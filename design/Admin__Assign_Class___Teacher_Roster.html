@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+
+<html lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport"/><meta content="mobile_admin_stack" name="shell-type"/><style>@layer base{html,body{width:100vw;margin:0;padding:0;}body{overscroll-behavior:none;}.pb-safe{padding-bottom:env(safe-area-inset-bottom,0px);}.pt-safe{padding-top:env(safe-area-inset-top,0px);}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet"/><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config = { darkMode: "class", theme: { extend: { "colors": { "on-primary-fixed": "#001551", "inverse-on-surface": "#eef0ff", "on-secondary": "#ffffff", "on-secondary-fixed": "#0d1c2e", "surface-container": "#eaedff", "tertiary-fixed": "#95f8a7", "inverse-primary": "#b7c4ff", "error": "#ba1a1a", "primary-container": "#1e4fd8", "outline": "#747686", "inverse-surface": "#283044", "secondary-fixed-dim": "#b9c7df", "on-error": "#ffffff", "error-container": "#ffdad6", "on-primary-container": "#cbd4ff", "on-background": "#131b2e", "surface-container-highest": "#dae2fd", "surface-dim": "#d2d9f4", "on-tertiary-fixed-variant": "#005323", "on-tertiary-fixed": "#00210a", "on-surface-variant": "#434655", "tertiary-fixed-dim": "#79db8d", "surface-container-lowest": "#ffffff", "surface-container-low": "#f2f3ff", "surface-variant": "#dae2fd", "on-surface": "#131b2e", "tertiary-container": "#006b2f", "on-tertiary-container": "#88ea9a", "surface-tint": "#2151da", "primary": "#0038b1", "surface-bright": "#faf8ff", "primary-fixed-dim": "#b7c4ff", "on-secondary-fixed-variant": "#3a485b", "outline-variant": "#c4c5d7", "secondary-fixed": "#d5e3fc", "primary-fixed": "#dce1ff", "background": "#faf8ff", "surface-container-high": "#e2e7ff", "on-primary": "#ffffff", "on-tertiary": "#ffffff", "on-error-container": "#93000a", "secondary": "#515f74", "tertiary": "#005022", "on-primary-fixed-variant": "#0039b4", "surface": "#faf8ff", "on-secondary-container": "#57657a", "secondary-container": "#d5e3fc" }, "borderRadius": { "DEFAULT": "0.25rem", "lg": "0.5rem", "xl": "0.75rem", "full": "9999px" }, "spacing": { "gutter": "1rem", "space-sm": "0.75rem", "space-md": "1rem", "space-2xs": "0.25rem", "space-xs": "0.5rem", "margin": "1rem", "space-lg": "1.5rem", "space-xl": "2rem" }, "fontFamily": { "overline": ["Inter"], "body": ["Inter"], "display": ["Inter"], "heading": ["Inter"], "body-semibold": ["Inter"], "caption": ["Inter"], "title": ["Inter"] }, "fontSize": { "overline": ["11px", { "lineHeight": "14px", "letterSpacing": "0.04em", "fontWeight": "600" }], "body": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "400" }], "display": ["28px", { "lineHeight": "34px", "letterSpacing": "-0.02em", "fontWeight": "600" }], "heading": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.005em", "fontWeight": "600" }], "body-semibold": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "600" }], "caption": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }], "title": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "600" }] } } } }</script><style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head><body class="bg-surface font-body text-body text-on-surface flex flex-col min-h-screen"><header class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe"><div class="h-16 px-space-md flex items-center justify-between gap-space-sm"><div class="flex items-center gap-space-xs"><button class="w-12 h-12 flex items-center justify-center text-on-surface hover:text-primary transition-colors" onclick="history.back()" type="button"><span class="material-symbols-outlined">arrow_back</span></button><div class="flex flex-col"><div class="flex items-center gap-space-xs"><span class="font-heading text-heading text-on-surface">MarkIt Admin</span><span class="font-caption text-caption px-space-xs py-0.5 rounded-lg bg-surface-container-high text-primary font-semibold">APS-5421</span></div><span class="font-caption text-caption text-on-surface-variant flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-tertiary-container"></span>Admin Overview</span></div></div><div class="flex items-center gap-space-xs"><span class="font-overline text-overline px-space-xs py-1 rounded bg-secondary-container text-on-secondary-fixed uppercase tracking-wider">Super Admin</span><div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div></div></div></header><main class="flex flex-col relative w-full px-space-md pt-16 pb-24 bg-surface min-h-screen"><div class="flex flex-col w-full pb-20">
+<!-- Top Admin Context Header -->
+<section class="flex flex-col gap-space-2xs mb-space-md">
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-primary text-[22px]">admin_panel_settings</span>
+<h1 class="font-heading text-heading text-on-surface">Class & Teacher Roster Assignment</h1>
+</div>
+<p class="font-caption text-caption text-on-surface-variant leading-relaxed">
+      Assigned classes restrict teacher marking access to authorized rosters only. Unmapped classes cannot be accessed or logged via faculty handsets.
+    </p>
+</section>
+<!-- Metric Badges Row -->
+<section class="grid grid-cols-3 gap-space-xs mb-space-md">
+<div class="bg-surface-container-lowest p-space-sm rounded-xl shadow-sm flex flex-col justify-between">
+<span class="font-caption text-caption text-on-surface-variant">Active Faculty</span>
+<div class="flex items-baseline gap-1 mt-1">
+<span class="font-title text-title text-on-surface font-semibold tabular-nums">35</span>
+<span class="font-caption text-caption text-tertiary font-medium">Mapped</span>
+</div>
+</div>
+<div class="bg-surface-container-lowest p-space-sm rounded-xl shadow-sm flex flex-col justify-between">
+<span class="font-caption text-caption text-on-surface-variant">Sections</span>
+<div class="flex items-baseline gap-1 mt-1">
+<span class="font-title text-title text-on-surface font-semibold tabular-nums">24</span>
+<span class="font-caption text-caption text-secondary font-medium">Live</span>
+</div>
+</div>
+<div class="bg-error-container p-space-sm rounded-xl shadow-sm flex flex-col justify-between">
+<span class="font-caption text-caption text-on-error-container">Unassigned</span>
+<div class="flex items-baseline gap-1 mt-1">
+<span class="font-title text-title text-on-error-container font-semibold tabular-nums">03</span>
+<span class="font-caption text-caption text-on-error-container font-medium">Action</span>
+</div>
+</div>
+</section>
+<!-- Interactive Search & Filter Segment -->
+<section class="flex flex-col gap-space-xs mb-space-md">
+<!-- Search Bar -->
+<div class="relative w-full">
+<div class="absolute inset-y-0 left-0 pl-space-sm flex items-center pointer-events-none text-on-surface-variant">
+<span class="material-symbols-outlined text-[20px]">search</span>
+</div>
+<input class="w-full h-12 pl-10 pr-space-md bg-surface-container-lowest rounded-xl font-body text-body text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:bg-surface-container-low transition-colors shadow-sm" id="rosterSearch" placeholder="Search teacher (e.g. teacher014) or class (Grade 9-B)..." type="search"/>
+</div>
+<!-- Filter Pills -->
+<div class="flex items-center gap-space-xs overflow-x-auto py-1" role="tablist">
+<button class="filter-tab px-space-md h-9 rounded-lg font-caption text-caption font-semibold bg-primary text-on-primary shrink-0 transition-colors shadow-sm" data-filter="all" type="button">
+        By Teacher
+      </button>
+<button class="filter-tab px-space-md h-9 rounded-lg font-caption text-caption font-semibold bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container-high shrink-0 transition-colors shadow-sm" data-filter="class" type="button">
+        By Class / Grade
+      </button>
+<button class="filter-tab px-space-md h-9 rounded-lg font-caption text-caption font-semibold bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container-high shrink-0 transition-colors flex items-center gap-1.5 shadow-sm" data-filter="pending" type="button">
+<span>Pending Assignment</span>
+<span class="w-2 h-2 rounded-full bg-error"></span>
+</button>
+</div>
+</section>
+<!-- Quick Interactive Assignment Builder Card -->
+<section class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm mb-space-md flex flex-col gap-space-sm">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-xs">
+<span class="w-2 h-2 rounded-full bg-primary-container"></span>
+<h2 class="font-heading text-heading text-on-surface">Quick Roster Allocator</h2>
+</div>
+<span class="font-overline text-overline bg-surface-container-high text-primary px-space-xs py-0.5 rounded">Active Session</span>
+</div>
+<!-- Teacher Selector Dropdown Field -->
+<div class="flex flex-col gap-1">
+<label class="font-caption text-caption text-on-surface-variant" for="teacherSelector">Select Instructor Profile</label>
+<div class="relative">
+<select class="w-full h-12 appearance-none bg-surface-container-low px-space-sm pr-10 rounded-lg font-body-semibold text-body-semibold text-on-surface focus:outline-none focus:bg-surface-container transition-all cursor-pointer" id="teacherSelector">
+<option selected="" value="teacher014">teacher014 · Sir Imran Farooq (Mathematics)</option>
+<option value="teacher022">teacher022 · Ms. Hina Qureshi (Physics)</option>
+<option value="teacher007">teacher007 · Ustadh Salman Arshad (Biology)</option>
+<option value="teacher031">teacher031 · Mr. Daniyal Tariq (Computer Studies)</option>
+</select>
+<div class="absolute inset-y-0 right-0 pr-space-sm flex items-center pointer-events-none text-on-surface-variant">
+<span class="material-symbols-outlined text-[20px]">expand_more</span>
+</div>
+</div>
+</div>
+<!-- Multi-Select Class Badges -->
+<div class="flex flex-col gap-1 mt-1">
+<div class="flex items-center justify-between">
+<span class="font-caption text-caption text-on-surface-variant">Assigned Roster Sections</span>
+<span class="font-caption text-caption text-primary font-medium" id="pillCountNotice">3 of 4 Mapped</span>
+</div>
+<div class="flex flex-wrap gap-space-xs" id="interactivePillsWrapper">
+<button aria-pressed="true" class="roster-toggle-pill h-8 px-space-xs bg-surface-container-high text-on-surface rounded-lg font-caption text-caption font-medium flex items-center gap-1.5 active:scale-95 transition-transform" data-class="8B" type="button">
+<span class="material-symbols-outlined text-[16px] text-tertiary">check_circle</span>
+<span>Grade 8-B</span>
+<span class="material-symbols-outlined text-[14px] text-on-surface-variant">close</span>
+</button>
+<button aria-pressed="true" class="roster-toggle-pill h-8 px-space-xs bg-surface-container-high text-on-surface rounded-lg font-caption text-caption font-medium flex items-center gap-1.5 active:scale-95 transition-transform" data-class="9A" type="button">
+<span class="material-symbols-outlined text-[16px] text-tertiary">check_circle</span>
+<span>Grade 9-A</span>
+<span class="material-symbols-outlined text-[14px] text-on-surface-variant">close</span>
+</button>
+<button aria-pressed="true" class="roster-toggle-pill h-8 px-space-xs bg-surface-container-high text-on-surface rounded-lg font-caption text-caption font-medium flex items-center gap-1.5 active:scale-95 transition-transform" data-class="10C" type="button">
+<span class="material-symbols-outlined text-[16px] text-tertiary">check_circle</span>
+<span>Grade 10-C</span>
+<span class="material-symbols-outlined text-[14px] text-on-surface-variant">close</span>
+</button>
+<button class="h-8 px-space-xs bg-primary-fixed text-on-primary-fixed rounded-lg font-caption text-caption font-semibold flex items-center gap-1 hover:bg-inverse-primary transition-colors" id="addSectionBtn" type="button">
+<span class="material-symbols-outlined text-[16px]">add</span>
+<span>Assign Grade 8-A</span>
+</button>
+</div>
+</div>
+<!-- Security Enforcement Policy Banner -->
+<div class="mt-space-2xs bg-surface-container-low rounded-lg p-space-sm flex gap-space-xs items-start">
+<span class="material-symbols-outlined text-primary text-[20px] shrink-0 mt-0.5">verified_user</span>
+<div class="flex flex-col gap-0.5">
+<span class="font-caption text-caption font-semibold text-primary">Access Control Policy Active</span>
+<p class="font-caption text-caption text-on-surface-variant leading-snug">
+          Teacher Sir Imran (<span class="font-semibold text-on-surface">teacher014</span>) will strictly ONLY see and mark attendance for his 3 assigned sections (8-B, 9-A, 10-C) in his mobile app timetable.
+        </p>
+</div>
+</div>
+</section>
+<!-- Allocations Header -->
+<div class="flex items-center justify-between mb-space-xs px-1">
+<span class="font-caption text-caption font-semibold text-on-surface uppercase tracking-wider">Faculty Allocations</span>
+<span class="font-caption text-caption text-on-surface-variant">Sorted by Wing</span>
+</div>
+<!-- Faculty Card 1: Sir Imran Farooq -->
+<div class="faculty-card bg-surface-container-lowest rounded-xl p-space-md shadow-sm mb-space-sm flex flex-col gap-space-sm" data-teacher-id="teacher014">
+<div class="flex items-start justify-between">
+<div class="flex items-center gap-space-sm">
+<div class="w-10 h-10 rounded-full bg-surface-container-high flex items-center justify-center text-primary font-heading text-heading shrink-0">
+          IF
+        </div>
+<div class="flex flex-col">
+<div class="flex items-center gap-space-2xs">
+<h3 class="font-heading text-heading text-on-surface">Sir Imran Farooq</h3>
+<span class="font-caption text-caption text-on-surface-variant font-mono">(teacher014)</span>
+</div>
+<span class="font-caption text-caption text-on-surface-variant">Subject: Mathematics · Senior Wing</span>
+</div>
+</div>
+<span class="h-6 px-space-xs rounded bg-surface-container-high text-tertiary-container font-caption text-caption font-semibold flex items-center gap-1 shrink-0">
+<span class="w-1.5 h-1.5 rounded-full bg-tertiary-container"></span>
+        3 Synced
+      </span>
+</div>
+<!-- Section Time Blocks -->
+<div class="grid grid-cols-3 gap-space-2xs">
+<div class="bg-surface-container-low p-space-xs rounded-lg flex flex-col">
+<span class="font-caption text-caption font-semibold text-on-surface">Grade 8-B</span>
+<span class="font-overline text-overline text-on-surface-variant tabular-nums">08:00 AM</span>
+</div>
+<div class="bg-surface-container-low p-space-xs rounded-lg flex flex-col">
+<span class="font-caption text-caption font-semibold text-on-surface">Grade 9-A</span>
+<span class="font-overline text-overline text-on-surface-variant tabular-nums">09:00 AM</span>
+</div>
+<div class="bg-surface-container-low p-space-xs rounded-lg flex flex-col">
+<span class="font-caption text-caption font-semibold text-on-surface">Grade 10-C</span>
+<span class="font-overline text-overline text-on-surface-variant tabular-nums">10:20 AM</span>
+</div>
+</div>
+<!-- Action Buttons -->
+<div class="flex items-center gap-space-xs pt-space-2xs">
+<button class="flex-1 h-10 px-space-sm bg-surface-container-high text-primary hover:bg-surface-container-highest rounded-lg font-caption text-caption font-semibold flex items-center justify-center gap-1.5 transition-colors" type="button">
+<span class="material-symbols-outlined text-[18px]">calendar_month</span>
+<span>Manage Classes</span>
+</button>
+<button class="h-10 px-space-md bg-surface-container-low text-on-surface hover:bg-surface-container-high rounded-lg font-caption text-caption font-semibold flex items-center justify-center transition-colors" type="button">
+        Reassign
+      </button>
+</div>
+</div>
+<!-- Faculty Card 2: Ms. Hina Qureshi -->
+<div class="faculty-card bg-surface-container-lowest rounded-xl p-space-md shadow-sm mb-space-sm flex flex-col gap-space-sm" data-teacher-id="teacher022">
+<div class="flex items-start justify-between">
+<div class="flex items-center gap-space-sm">
+<div class="w-10 h-10 rounded-full bg-secondary-container flex items-center justify-center text-on-secondary-container font-heading text-heading shrink-0">
+          HQ
+        </div>
+<div class="flex flex-col">
+<div class="flex items-center gap-space-2xs">
+<h3 class="font-heading text-heading text-on-surface">Ms. Hina Qureshi</h3>
+<span class="font-caption text-caption text-on-surface-variant font-mono">(teacher022)</span>
+</div>
+<span class="font-caption text-caption text-on-surface-variant">Subject: Physics · High School</span>
+</div>
+</div>
+<span class="h-6 px-space-xs rounded bg-surface-container-high text-tertiary-container font-caption text-caption font-semibold flex items-center gap-1 shrink-0">
+<span class="w-1.5 h-1.5 rounded-full bg-tertiary-container"></span>
+        2 Synced
+      </span>
+</div>
+<!-- Section Time Blocks -->
+<div class="grid grid-cols-2 gap-space-2xs">
+<div class="bg-surface-container-low p-space-xs rounded-lg flex flex-col">
+<span class="font-caption text-caption font-semibold text-on-surface">Grade 10-A</span>
+<span class="font-overline text-overline text-on-surface-variant">Lab Hall · Rm 08</span>
+</div>
+<div class="bg-surface-container-low p-space-xs rounded-lg flex flex-col">
+<span class="font-caption text-caption font-semibold text-on-surface">Grade 9-B</span>
+<span class="font-overline text-overline text-on-surface-variant">Junior Block · Rm 03</span>
+</div>
+</div>
+<!-- Action Buttons -->
+<div class="flex items-center gap-space-xs pt-space-2xs">
+<button class="flex-1 h-10 px-space-sm bg-surface-container-high text-primary hover:bg-surface-container-highest rounded-lg font-caption text-caption font-semibold flex items-center justify-center gap-1.5 transition-colors" type="button">
+<span class="material-symbols-outlined text-[18px]">calendar_month</span>
+<span>Manage Classes</span>
+</button>
+<button class="h-10 px-space-md bg-surface-container-low text-on-surface hover:bg-surface-container-high rounded-lg font-caption text-caption font-semibold flex items-center justify-center transition-colors" type="button">
+        Reassign
+      </button>
+</div>
+</div>
+<!-- Faculty Card 3: Ustadh Salman Arshad (Pending State) -->
+<div class="faculty-card bg-surface-container-lowest rounded-xl p-space-md shadow-sm mb-space-md flex flex-col gap-space-sm" data-teacher-id="teacher007">
+<div class="flex items-start justify-between">
+<div class="flex items-center gap-space-sm">
+<div class="w-10 h-10 rounded-full bg-error-container flex items-center justify-center text-on-error-container font-heading text-heading shrink-0">
+          SA
+        </div>
+<div class="flex flex-col">
+<div class="flex items-center gap-space-2xs">
+<h3 class="font-heading text-heading text-on-surface">Ustadh Salman Arshad</h3>
+<span class="font-caption text-caption text-on-surface-variant font-mono">(teacher007)</span>
+</div>
+<span class="font-caption text-caption text-on-surface-variant">Subject: Biology · Middle Wing</span>
+</div>
+</div>
+<span class="h-6 px-space-xs rounded bg-error-container text-on-error-container font-caption text-caption font-semibold flex items-center gap-1 shrink-0">
+<span class="w-1.5 h-1.5 rounded-full bg-error"></span>
+        1 Pending
+      </span>
+</div>
+<!-- Section Time Blocks -->
+<div class="grid grid-cols-2 gap-space-2xs">
+<div class="bg-surface-container-low p-space-xs rounded-lg flex flex-col">
+<span class="font-caption text-caption font-semibold text-on-surface">Grade 9-B</span>
+<span class="font-overline text-overline text-on-surface-variant">Room 14 (Biology)</span>
+</div>
+<div class="bg-error-container/40 p-space-xs rounded-lg flex flex-col justify-center">
+<span class="font-caption text-caption font-semibold text-error">Unallocated Slot</span>
+<span class="font-overline text-overline text-on-error-container">Grade 8-A Pending</span>
+</div>
+</div>
+<!-- Action Buttons -->
+<div class="flex items-center gap-space-xs pt-space-2xs">
+<button class="flex-1 h-10 px-space-sm bg-primary text-on-primary hover:bg-primary-container rounded-lg font-caption text-caption font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm" type="button">
+<span class="material-symbols-outlined text-[18px]">add_task</span>
+<span>Assign Pending Class</span>
+</button>
+<button class="h-10 px-space-md bg-surface-container-low text-on-surface hover:bg-surface-container-high rounded-lg font-caption text-caption font-semibold flex items-center justify-center transition-colors" type="button">
+        Audit
+      </button>
+</div>
+</div>
+<!-- Sticky Bottom Commit Trigger -->
+<div class="fixed bottom-16 inset-x-0 bg-surface/95 backdrop-blur-md px-space-md py-space-xs z-40">
+<div class="max-w-lg mx-auto flex flex-col gap-1">
+<button class="w-full h-12 rounded-xl bg-primary hover:bg-primary-container text-on-primary font-heading text-heading flex items-center justify-center gap-space-xs active:scale-[0.99] transition-all shadow-md" id="publishRosterBtn" type="button">
+<span class="material-symbols-outlined text-[20px]">sync</span>
+<span>Save & Publish Class Roster</span>
+</button>
+<div class="flex items-center justify-center gap-1 text-center">
+<span class="material-symbols-outlined text-[14px] text-tertiary">lock</span>
+<span class="font-overline text-overline text-on-surface-variant">Enforces device roster sync across all teacher profiles</span>
+</div>
+</div>
+</div>
+<!-- Toast Notification Container -->
+<div class="fixed top-20 left-1/2 -translate-x-1/2 px-space-md py-2.5 rounded-xl bg-inverse-surface text-inverse-on-surface font-caption text-caption font-medium shadow-xl opacity-0 pointer-events-none transition-all duration-300 z-50 flex items-center gap-2" id="toastBox">
+<span class="material-symbols-outlined text-tertiary-fixed text-[18px]">check_circle</span>
+<span id="toastMsg">Roster changes synced successfully.</span>
+</div>
+</div>
+<script>
+  (function initRosterManager() {
+    const searchInput = document.getElementById('rosterSearch');
+    const filterTabs = document.querySelectorAll('.filter-tab');
+    const facultyCards = document.querySelectorAll('.faculty-card');
+    const publishBtn = document.getElementById('publishRosterBtn');
+    const toastBox = document.getElementById('toastBox');
+    const toastMsg = document.getElementById('toastMsg');
+    const teacherSelector = document.getElementById('teacherSelector');
+    const addSectionBtn = document.getElementById('addSectionBtn');
+    const interactivePillsWrapper = document.getElementById('interactivePillsWrapper');
+    const pillCountNotice = document.getElementById('pillCountNotice');
+
+    function showToast(text) {
+      if (!toastBox) return;
+      toastMsg.textContent = text;
+      toastBox.classList.remove('opacity-0', 'pointer-events-none');
+      toastBox.classList.add('opacity-100');
+      setTimeout(() => {
+        toastBox.classList.add('opacity-0', 'pointer-events-none');
+        toastBox.classList.remove('opacity-100');
+      }, 2600);
+    }
+
+    // Filter by Tabs
+    filterTabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        filterTabs.forEach(t => {
+          t.classList.remove('bg-primary', 'text-on-primary');
+          t.classList.add('bg-surface-container-lowest', 'text-on-surface-variant');
+        });
+        tab.classList.remove('bg-surface-container-lowest', 'text-on-surface-variant');
+        tab.classList.add('bg-primary', 'text-on-primary');
+
+        const filterMode = tab.dataset.filter;
+        facultyCards.forEach(card => {
+          if (filterMode === 'pending') {
+            const hasPending = card.querySelector('.bg-error-container');
+            card.style.display = hasPending ? 'flex' : 'none';
+          } else {
+            card.style.display = 'flex';
+          }
+        });
+      });
+    });
+
+    // Real-time Search input
+    if (searchInput) {
+      searchInput.addEventListener('input', (e) => {
+        const query = e.target.value.toLowerCase().trim();
+        facultyCards.forEach(card => {
+          const text = card.textContent.toLowerCase();
+          card.style.display = text.includes(query) ? 'flex' : 'none';
+        });
+      });
+    }
+
+    // Interactive Pill Click - Remove Section
+    interactivePillsWrapper.addEventListener('click', (e) => {
+      const togglePill = e.target.closest('.roster-toggle-pill');
+      if (togglePill) {
+        togglePill.remove();
+        updatePillCount();
+        showToast('Section unlinked from current faculty roster');
+      }
+    });
+
+    // Add Section Demonstration
+    if (addSectionBtn) {
+      addSectionBtn.addEventListener('click', () => {
+        const newPill = document.createElement('button');
+        newPill.type = 'button';
+        newPill.className = 'roster-toggle-pill h-8 px-space-xs bg-surface-container-high text-on-surface rounded-lg font-caption text-caption font-medium flex items-center gap-1.5 active:scale-95 transition-transform';
+        newPill.setAttribute('data-class', '8A');
+        newPill.setAttribute('aria-pressed', 'true');
+        newPill.innerHTML = `
+          <span class="material-symbols-outlined text-[16px] text-tertiary">check_circle</span>
+          <span>Grade 8-A</span>
+          <span class="material-symbols-outlined text-[14px] text-on-surface-variant">close</span>
+        `;
+        interactivePillsWrapper.insertBefore(newPill, addSectionBtn);
+        addSectionBtn.style.display = 'none';
+        updatePillCount();
+        showToast('Grade 8-A assigned to Sir Imran (teacher014)');
+      });
+    }
+
+    function updatePillCount() {
+      const currentAssigned = interactivePillsWrapper.querySelectorAll('.roster-toggle-pill').length;
+      if (pillCountNotice) {
+        pillCountNotice.textContent = `${currentAssigned} Sections Mapped`;
+      }
+    }
+
+    // Publish & Sync Handler
+    if (publishBtn) {
+      publishBtn.addEventListener('click', () => {
+        const icon = publishBtn.querySelector('.material-symbols-outlined');
+        const text = publishBtn.querySelector('span:not(.material-symbols-outlined)');
+        if (icon && text) {
+          icon.textContent = 'hourglass_top';
+          text.textContent = 'Synchronizing Handsets...';
+          setTimeout(() => {
+            icon.textContent = 'check';
+            text.textContent = 'Roster Live on Handsets!';
+            showToast('All 35 faculty timetables locked & updated');
+            setTimeout(() => {
+              icon.textContent = 'sync';
+              text.textContent = 'Save & Publish Class Roster';
+            }, 2000);
+          }, 900);
+        }
+      });
+    }
+  })();
+</script></main><nav class="fixed bottom-0 w-full z-50 pb-safe bg-surface/80 backdrop-blur-xl shadow-[0_-2px_12px_rgba(0,0,0,0.04)]" data-active-classes="text-primary"><div class="flex justify-around items-center h-16 px-space-md"><a aria-current="page" class="flex flex-col items-center justify-center min-w-[56px] h-12 transition-colors text-primary" data-path="admin-overview" href="#"><span class="material-symbols-outlined text-[22px]">dashboard</span><span class="font-caption text-caption">Overview</span></a><a class="flex flex-col items-center justify-center min-w-[56px] h-12 text-on-surface-variant hover:text-on-surface transition-colors" data-path="attendance-registry" href="#"><span class="material-symbols-outlined text-[22px]">fact_check</span><span class="font-caption text-caption">Registry</span></a><a class="flex flex-col items-center justify-center min-w-[56px] h-12 text-on-surface-variant hover:text-on-surface transition-colors" data-path="staff-directory" href="#"><span class="material-symbols-outlined text-[22px]">badge</span><span class="font-caption text-caption">Staff</span></a><a class="flex flex-col items-center justify-center min-w-[56px] h-12 text-on-surface-variant hover:text-on-surface transition-colors" data-path="institution-reports" href="#"><span class="material-symbols-outlined text-[22px]">monitoring</span><span class="font-caption text-caption">Reports</span></a></div></nav></body></html>

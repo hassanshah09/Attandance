@@ -1,0 +1,399 @@
+package com.markit.campus.data
+
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.reflect.TypeToken
+import com.markit.campus.BuildConfig
+import com.markit.campus.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+
+sealed class WsEvent {
+    data class Sync(
+        val kind: String,
+        val message: String,
+        val dateKey: String?,
+        val pushAlert: PushAlertPayload?
+    ) : WsEvent()
+
+    data class ConnectionChanged(val connected: Boolean) : WsEvent()
+}
+
+class MarkItApiClient(
+    private val baseUrl: String = BuildConfig.MARKIT_BASE_URL.trimEnd('/')
+) {
+    private val gson = Gson()
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile
+    var authToken: String? = null
+
+    private var webSocket: WebSocket? = null
+
+    private fun authedBuilder(path: String): Request.Builder {
+        val b = Request.Builder().url("$baseUrl$path")
+        authToken?.let { b.addHeader("Authorization", "Bearer $it") }
+        return b
+    }
+
+    suspend fun checkAuthStatus(): Boolean = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$baseUrl/api/auth/status").get().build()
+        client.newCall(req).execute().use { resp ->
+            val obj = gson.fromJson(resp.body?.string() ?: "{}", JsonObject::class.java)
+            obj.get("adminSetupRequired")?.asBoolean ?: false
+        }
+    }
+
+    suspend fun login(userId: String, password: String): Result<Pair<String, UserProfile>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mapOf("userId" to userId, "password" to password)
+                val body = gson.toJson(payload).toRequestBody(jsonMedia)
+                val req = Request.Builder().url("$baseUrl/api/auth/login").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    val obj = gson.fromJson(text, JsonObject::class.java)
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(obj.get("error")?.asString ?: "Invalid ID or password")
+                    }
+                    val token = obj.get("token").asString
+                    val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
+                    authToken = token
+                    token to user
+                }
+            }
+        }
+
+    suspend fun setupAdmin(adminId: String, name: String, password: String): Result<Pair<String, UserProfile>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mapOf("adminId" to adminId, "name" to name, "password" to password)
+                val body = gson.toJson(payload).toRequestBody(jsonMedia)
+                val req = Request.Builder().url("$baseUrl/api/auth/setup-admin").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    val obj = gson.fromJson(text, JsonObject::class.java)
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(obj.get("error")?.asString ?: "Admin setup failed")
+                    }
+                    val token = obj.get("token").asString
+                    val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
+                    authToken = token
+                    token to user
+                }
+            }
+        }
+
+    suspend fun fetchWorkspace(dateKey: String): Result<WorkspacePayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/workspace?dateKey=$dateKey").get().build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                val root = gson.fromJson(text, JsonObject::class.java)
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(root.get("error")?.asString ?: "Failed to load workspace")
+                }
+                val userObj = root.getAsJsonObject("user")
+                val wsObj = root.getAsJsonObject("workspace") ?: root
+                val basePayload = gson.fromJson(wsObj, WorkspacePayload::class.java)
+                val resolvedUser = if (userObj != null) gson.fromJson(userObj, UserProfile::class.java) else basePayload.user
+                basePayload.copy(user = resolvedUser)
+            }
+        }
+    }
+
+    suspend fun updateStudentStatus(
+        classId: String,
+        studentId: String,
+        status: AttendanceStatus,
+        dateKey: String,
+        remark: String? = null,
+        leaveReason: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val payload = mapOf(
+            "classId" to classId,
+            "studentId" to studentId,
+            "status" to status.name,
+            "dateKey" to dateKey,
+            "remark" to remark,
+            "leaveReason" to leaveReason
+        )
+        val req = authedBuilder("/api/teacher/attendance/student")
+            .post(gson.toJson(payload).toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().close()
+    }
+
+    suspend fun batchMarkClass(classId: String, status: AttendanceStatus, dateKey: String) =
+        withContext(Dispatchers.IO) {
+            val payload = mapOf("classId" to classId, "status" to status.name, "dateKey" to dateKey)
+            val req = authedBuilder("/api/teacher/attendance/batch")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().close()
+        }
+
+    suspend fun submitClassAttendance(classId: String, dateKey: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mapOf("classId" to classId, "dateKey" to dateKey)
+                val req = authedBuilder("/api/teacher/attendance/submit")
+                    .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("Submit failed (${resp.code})")
+                }
+            }
+        }
+
+    suspend fun nudgeTeacher(classId: String, dateKey: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = gson.toJson(mapOf("dateKey" to dateKey)).toRequestBody(jsonMedia)
+                val req = authedBuilder("/api/admin/nudge/$classId").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("Reminder failed")
+                }
+            }
+        }
+
+    suspend fun broadcastReminder(dateKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = gson.toJson(mapOf("dateKey" to dateKey)).toRequestBody(jsonMedia)
+            val req = authedBuilder("/api/admin/broadcast").post(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Broadcast failed")
+            }
+        }
+    }
+
+    suspend fun provisionUser(
+        id: String,
+        role: UserRole,
+        name: String,
+        className: String,
+        password: String?,
+        subject: String?,
+        guardianName: String?,
+        guardianContact: String?
+    ): Result<IssuedCredential> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mapOf(
+                "id" to id,
+                "role" to role.name,
+                "name" to name,
+                "className" to className,
+                "password" to password,
+                "subject" to subject,
+                "guardianName" to guardianName,
+                "guardianContact" to guardianContact
+            )
+            val req = authedBuilder("/api/admin/users")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(obj.get("error")?.asString ?: "Could not create ID")
+                }
+                val userObj = obj.getAsJsonObject("user")
+                IssuedCredential(
+                    id = userObj.get("id").asString,
+                    name = userObj.get("name").asString,
+                    className = userObj.get("className").asString,
+                    password = obj.get("issuedPassword").asString,
+                    role = role
+                )
+            }
+        }
+    }
+
+    suspend fun bulkIssueExcelCredentials(
+        className: String,
+        reissueAll: Boolean = true
+    ): Result<List<IssuedCredential>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mapOf("className" to className, "reissueAll" to reissueAll)
+            val req = authedBuilder("/api/admin/bulk-activate")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                if (!resp.isSuccessful) throw IllegalStateException("Bulk issue failed")
+                val listType = object : TypeToken<List<IssuedCredential>>() {}.type
+                gson.fromJson(obj.get("issued"), listType)
+            }
+        }
+    }
+
+    suspend fun promoteClass(fromClassName: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mapOf("fromClassName" to fromClassName)
+            val req = authedBuilder("/api/admin/promote-class")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                if (!resp.isSuccessful) throw IllegalStateException(obj.get("error")?.asString ?: "Promotion failed")
+                val count = obj.get("promotedCount")?.asInt ?: 0
+                val to = obj.get("toClassName")?.asString ?: ""
+                "Promoted $count students from $fromClassName to $to"
+            }
+        }
+    }
+
+    suspend fun publishRosterChanges(teacherId: String, sectionCodes: List<String>) =
+        withContext(Dispatchers.IO) {
+            val payload = mapOf("teacherId" to teacherId, "sectionCodes" to sectionCodes, "publish" to true)
+            val req = authedBuilder("/api/admin/allocations")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().close()
+        }
+
+    suspend fun resetUserPassword(userId: String, customPassword: String? = null): Result<IssuedCredential> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = if (customPassword.isNullOrBlank()) emptyMap<String, String>()
+                else mapOf("password" to customPassword)
+                val req = authedBuilder("/api/admin/users/$userId/reset-password")
+                    .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    val obj = gson.fromJson(text, JsonObject::class.java)
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(obj.get("error")?.asString ?: "Reset failed")
+                    }
+                    val uObj = obj.getAsJsonObject("user")
+                    IssuedCredential(
+                        id = uObj.get("id").asString,
+                        name = uObj.get("name").asString,
+                        className = uObj.get("className").asString,
+                        password = obj.get("issuedPassword").asString
+                    )
+                }
+            }
+        }
+
+    suspend fun notifyWatchlistGuardian(studentId: String) = withContext(Dispatchers.IO) {
+        val req = authedBuilder("/api/admin/watchlist/$studentId/notify")
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().close()
+    }
+
+    suspend fun submitLeaveRequest(
+        type: String,
+        fromDate: String,
+        toDate: String,
+        days: Int,
+        reason: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mapOf(
+                "type" to type,
+                "fromDate" to fromDate,
+                "toDate" to toDate,
+                "days" to days,
+                "reason" to reason
+            )
+            val req = authedBuilder("/api/student/leaves")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Leave submit failed")
+            }
+        }
+    }
+
+    suspend fun updateLeaveStatus(id: String, status: String) = withContext(Dispatchers.IO) {
+        val req = authedBuilder("/api/leaves/$id/status")
+            .post(gson.toJson(mapOf("status" to status)).toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().close()
+    }
+
+    suspend fun acknowledgeAudit(id: String) = withContext(Dispatchers.IO) {
+        val req = authedBuilder("/api/admin/audits/$id/ack")
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().close()
+    }
+
+    suspend fun markNotificationsRead() = withContext(Dispatchers.IO) {
+        val req = authedBuilder("/api/notifications/read")
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().close()
+    }
+
+    suspend fun changeOwnPassword(newPassword: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/auth/change-password")
+                .post(gson.toJson(mapOf("newPassword" to newPassword)).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Password update failed")
+            }
+        }
+    }
+
+    fun connectWebSocket(token: String, dateKey: String, onEvent: (WsEvent) -> Unit) {
+        webSocket?.cancel()
+        val wsUrl = baseUrl
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://") + "/ws?token=$token&dateKey=$dateKey"
+        val req = Request.Builder().url(wsUrl).build()
+        webSocket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                onEvent(WsEvent.ConnectionChanged(true))
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching {
+                    val obj = gson.fromJson(text, JsonObject::class.java)
+                    if (obj.get("type")?.asString == "workspace:sync") {
+                        val kind = obj.get("kind")?.asString ?: ""
+                        val message = obj.get("message")?.asString ?: ""
+                        val dKey = obj.get("dateKey")?.asString
+                        val alertElem = obj.get("pushAlert")
+                        val alert = if (alertElem != null && !alertElem.isJsonNull) {
+                            gson.fromJson(alertElem, PushAlertPayload::class.java)
+                        } else null
+                        onEvent(WsEvent.Sync(kind, message, dKey, alert))
+                    }
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onEvent(WsEvent.ConnectionChanged(false))
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onEvent(WsEvent.ConnectionChanged(false))
+            }
+        })
+    }
+
+    fun sendWsDateUpdate(dateKey: String) {
+        webSocket?.send(gson.toJson(mapOf("type" to "set-date", "dateKey" to dateKey)))
+    }
+
+    fun disconnectWebSocket() {
+        webSocket?.cancel()
+        webSocket = null
+    }
+}

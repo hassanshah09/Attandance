@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+
+<html class="h-full" lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport"/><meta content="mobile_tab" name="shell-type"/><link href="https://fonts.googleapis.com" rel="preconnect"/><link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config = { darkMode: "class", theme: { extend: { "colors": { "on-background": "#131b2e", "on-primary-fixed-variant": "#0039b4", "on-surface": "#131b2e", "surface-container-low": "#f2f3ff", "on-secondary-fixed": "#0d1c2e", "on-primary": "#ffffff", "primary-fixed": "#dce1ff", "secondary": "#515f74", "inverse-surface": "#283044", "surface-dim": "#d2d9f4", "outline-variant": "#c4c5d7", "surface-tint": "#2151da", "error-container": "#ffdad6", "on-tertiary-container": "#88ea9a", "surface-bright": "#faf8ff", "secondary-container": "#d5e3fc", "inverse-primary": "#b7c4ff", "on-primary-fixed": "#001551", "surface": "#faf8ff", "secondary-fixed-dim": "#b9c7df", "surface-container-lowest": "#ffffff", "primary-container": "#1e4fd8", "tertiary-container": "#006b2f", "tertiary": "#005022", "tertiary-fixed": "#95f8a7", "surface-container-high": "#e2e7ff", "on-primary-container": "#cbd4ff", "surface-container-highest": "#dae2fd", "on-secondary": "#ffffff", "on-secondary-container": "#57657a", "on-surface-variant": "#434655", "surface-container": "#eaedff", "error": "#ba1a1a", "primary": "#0038b1", "outline": "#747686", "tertiary-fixed-dim": "#79db8d", "on-secondary-fixed-variant": "#3a485b", "on-tertiary-fixed": "#00210a", "on-error": "#ffffff", "primary-fixed-dim": "#b7c4ff", "surface-variant": "#dae2fd", "on-tertiary": "#ffffff", "on-error-container": "#93000a", "secondary-fixed": "#d5e3fc", "on-tertiary-fixed-variant": "#005323", "inverse-on-surface": "#eef0ff", "background": "#faf8ff" }, "borderRadius": { "DEFAULT": "0.25rem", "lg": "0.5rem", "xl": "0.75rem", "full": "9999px" }, "spacing": { "space-2xs": "0.25rem", "space-xs": "0.5rem", "space-lg": "1.5rem", "space-xl": "2rem", "space-sm": "0.75rem", "gutter": "1rem", "space-md": "1rem", "margin": "1rem" }, "fontFamily": { "title": ["Inter"], "caption": ["Inter"], "display": ["Inter"], "heading": ["Inter"], "body": ["Inter"], "body-semibold": ["Inter"], "overline": ["Inter"] }, "fontSize": { "title": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "600" }], "caption": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }], "display": ["28px", { "lineHeight": "34px", "letterSpacing": "-0.02em", "fontWeight": "600" }], "heading": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.005em", "fontWeight": "600" }], "body": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "400" }], "body-semibold": ["14px", { "lineHeight": "20px", "letterSpacing": "0em", "fontWeight": "600" }], "overline": ["11px", { "lineHeight": "14px", "letterSpacing": "0.04em", "fontWeight": "600" }] } } } }</script><style>@layer base { html, body { margin: 0; padding: 0; min-height: 100%; font-family: 'Inter', sans-serif; background-color: #faf8ff; } .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); } .pt-safe { padding-top: env(safe-area-inset-top, 0px); } main > :first-child { margin-top: 0 !important; } main > :last-child { margin-bottom: 0 !important; } } ::-webkit-scrollbar { display: none; }</style><style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head><body class="bg-surface font-body text-body text-on-surface antialiased flex flex-col min-h-screen"><header class="fixed top-0 w-full z-50 pt-safe bg-surface/90 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)]"><div class="h-16 px-margin flex items-center justify-between gap-space-sm"><div class="flex items-center gap-space-sm min-w-0 flex-1"><img alt="MarkIt App Logo" class="h-8 w-auto object-contain flex-shrink-0" src="https://lh3.googleusercontent.com/aida/ALJJyrBAN8NU3ihAMbhvQ0EjTDoz3Al2xGARxmHBl6fI9Iz-6FyZbR-NAZc2usXv36I6S5_dZ8ajALpx_lxvk6trKGeBI4mWsbB1Mt3KwXKHX1Wsf3dK9nZrX2fQ1FYa6zAdP5VDQrm_axq6pC2He65SZZu3kECtpbwqexc6jIwskQhk9_ckw5oqknsZhs_fFVf7-qz6m_WUAd3LO56ZpJTe4O1VjxgsFspsyS7NfbticF-fkg"/><div class="flex flex-col min-w-0"><span class="font-heading text-heading text-on-surface truncate">Today Attendance</span><span class="font-caption text-caption text-secondary truncate">Army Public School</span></div></div><div class="flex items-center gap-space-2xs flex-shrink-0"><button aria-label="Notifications" class="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-full text-secondary hover:text-on-surface transition-colors" type="button"><span class="material-symbols-outlined text-[22px]">notifications</span></button><button aria-label="User Profile" class="min-w-[48px] min-h-[48px] flex items-center justify-center p-space-2xs" type="button"><img alt="Profile" class="w-8 h-8 rounded-full object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDTQKEDISjYXc-CXKDL2lthUm4Ms5HJUE-RniuezXeHTy2XyG5QrSXqG8PI9WHeGEQhN5t1PDblTRVgLIK4fg-Qs1kWIac1_oYr4rVCeLfhxNbQjnUMeEmKWfl-Viu8999o_wXXDSdUjH5xuMVg9M8TObBS0vWWA_SURQ4Q9n87dEdVGiOELqO6sc1TjKbf9YOSD9ArIMUps9he-MZFdx6TLw6ue6-s8I-Jp0KnX1IY"/></button></div></div><div class="hidden bg-secondary-container px-margin py-space-2xs flex items-center justify-center gap-space-xs" id="offline-banner"><span class="material-symbols-outlined text-[16px] text-on-secondary-container">cloud_off</span><span class="font-caption text-caption text-on-secondary-container">Offline Mode • Changes will sync automatically</span></div></header><main class="flex-1 flex flex-col w-full pt-16 pb-20 bg-surface px-margin"><div class="flex flex-col w-full pb-6 space-y-4">
+<!-- Administrative Context Banner -->
+<div class="bg-surface-container-low p-space-md rounded-xl flex items-center justify-between">
+<div class="flex items-center space-x-space-sm min-w-0">
+<div class="w-10 h-10 rounded-full bg-primary-fixed flex items-center justify-center text-on-primary-fixed flex-shrink-0">
+<span class="material-symbols-outlined text-[20px]">school</span>
+</div>
+<div class="min-w-0">
+<div class="flex items-center space-x-1.5">
+<span class="font-heading text-heading text-on-surface truncate">Dr. Tariq Mahmood</span>
+<span class="bg-primary text-on-primary text-[10px] font-caption px-1.5 py-0.5 rounded uppercase tracking-wider">Principal</span>
+</div>
+<p class="font-caption text-caption text-secondary truncate">Live Morning Snapshot • 14 Nov 2024, 09:15 AM</p>
+</div>
+</div>
+<div class="flex items-center space-x-1 flex-shrink-0">
+<span class="inline-flex w-2.5 h-2.5 rounded-full bg-tertiary-container animate-pulse"></span>
+<span class="font-caption text-caption text-tertiary font-body-semibold">Live</span>
+</div>
+</div>
+<!-- Hero School KPI Card -->
+<div class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm">
+<div class="flex items-start justify-between">
+<div>
+<span class="font-overline text-overline uppercase tracking-wider text-secondary">Campus Attendance Rate</span>
+<div class="flex items-baseline space-x-2 mt-1">
+<span class="font-display text-display text-on-surface tracking-tight">92.4%</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded-full bg-tertiary-fixed text-on-tertiary-fixed text-[11px] font-body-semibold space-x-0.5">
+<span class="material-symbols-outlined text-[14px]">arrow_upward</span>
+<span>+1.2%</span>
+</span>
+</div>
+</div>
+<button aria-label="Refresh live data" class="w-8 h-8 rounded-full bg-surface-container-low flex items-center justify-center text-secondary hover:text-on-surface transition-colors" onclick="triggerRefresh(this)" type="button">
+<span class="material-symbols-outlined text-[18px]">sync</span>
+</button>
+</div>
+<p class="font-body text-body text-secondary mt-1">
+<span class="font-body-semibold text-on-surface">1,109</span> of 1,200 enrolled students present today
+    </p>
+<!-- Progress Meter -->
+<div class="w-full h-2 bg-surface-container rounded-full mt-3 overflow-hidden flex">
+<div class="bg-primary-container h-full rounded-full transition-all duration-500" style="width: 92.4%"></div>
+</div>
+<div class="flex justify-between items-center mt-1.5 text-secondary">
+<span class="font-caption text-caption">Target: 90.0%</span>
+<span class="font-caption text-caption text-on-tertiary-fixed-variant font-body-semibold">Exceeding goal (+2.4%)</span>
+</div>
+</div>
+<!-- Four Stat Metric Cards (2x2 Grid) -->
+<div class="grid grid-cols-2 gap-space-sm">
+<!-- Present -->
+<div class="bg-surface-container-lowest p-space-md rounded-xl shadow-sm flex flex-col justify-between relative overflow-hidden">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-tertiary-container"></div>
+<div class="flex items-center justify-between pl-1">
+<span class="font-caption text-caption text-secondary">Present</span>
+<span class="material-symbols-outlined text-tertiary text-[18px]">check_circle</span>
+</div>
+<div class="pl-1 mt-2">
+<span class="font-display text-display text-on-surface">1,109</span>
+<p class="font-caption text-caption text-secondary mt-0.5">Students Present</p>
+</div>
+</div>
+<!-- Absent -->
+<div class="bg-surface-container-lowest p-space-md rounded-xl shadow-sm flex flex-col justify-between relative overflow-hidden">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-error"></div>
+<div class="flex items-center justify-between pl-1">
+<span class="font-caption text-caption text-secondary">Absent</span>
+<span class="material-symbols-outlined text-error text-[18px]">cancel</span>
+</div>
+<div class="pl-1 mt-2">
+<span class="font-display text-display text-on-surface">76</span>
+<p class="font-caption text-caption text-secondary mt-0.5">Unexcused Absences</p>
+</div>
+</div>
+<!-- Late -->
+<div class="bg-surface-container-lowest p-space-md rounded-xl shadow-sm flex flex-col justify-between relative overflow-hidden">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-secondary-fixed-dim"></div>
+<div class="flex items-center justify-between pl-1">
+<span class="font-caption text-caption text-secondary">Late Arrivals</span>
+<span class="material-symbols-outlined text-secondary text-[18px]">schedule</span>
+</div>
+<div class="pl-1 mt-2">
+<span class="font-display text-display text-on-surface">15</span>
+<p class="font-caption text-caption text-secondary mt-0.5">Marked Late Today</p>
+</div>
+</div>
+<!-- Pending Classes -->
+<div class="bg-surface-container-lowest p-space-md rounded-xl shadow-sm flex flex-col justify-between relative overflow-hidden">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-error"></div>
+<div class="flex items-center justify-between pl-1">
+<span class="font-caption text-caption text-error font-body-semibold">Pending</span>
+<span class="material-symbols-outlined text-error text-[18px]">pending_actions</span>
+</div>
+<div class="pl-1 mt-2">
+<div class="flex items-baseline space-x-1">
+<span class="font-display text-display text-error">4</span>
+<span class="font-body-semibold text-body-semibold text-on-surface">classes</span>
+</div>
+<p class="font-caption text-caption text-secondary mt-0.5">Not marked yet</p>
+</div>
+</div>
+</div>
+<!-- Needs Attention Priority Section -->
+<div class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm space-y-3">
+<div class="flex items-center justify-between">
+<div class="flex items-center space-x-1.5">
+<span class="material-symbols-outlined text-error text-[20px]">notifications_active</span>
+<h2 class="font-heading text-heading text-on-surface">Needs Attention</h2>
+</div>
+<span class="px-2 py-0.5 rounded-full bg-error-container text-on-error-container font-caption text-caption">3 Alerts</span>
+</div>
+<div class="space-y-2.5 pt-1">
+<!-- Action 1: Pending Roll Call -->
+<div class="bg-surface-container-low p-space-sm rounded-lg flex flex-col gap-2">
+<div class="flex items-start justify-between gap-2">
+<div class="flex items-start space-x-2">
+<span class="material-symbols-outlined text-error text-[18px] mt-0.5">error_outline</span>
+<div>
+<p class="font-body-semibold text-body-semibold text-on-surface leading-tight">4 classes missing roll call</p>
+<p class="font-caption text-caption text-secondary mt-0.5">Cut-off was 09:00 AM • 9-B, 10-A, 11-C, 7-E</p>
+</div>
+</div>
+</div>
+<div class="flex justify-end">
+<button class="inline-flex items-center space-x-1 px-3 py-1.5 bg-primary-container text-on-primary rounded-full font-caption text-caption hover:opacity-90 active:scale-95 transition-all" id="reminder-btn" onclick="sendBroadcastReminder(this)" type="button">
+<span class="material-symbols-outlined text-[16px]">send</span>
+<span>Send Reminder Alert</span>
+</button>
+</div>
+</div>
+<!-- Action 2: Consecutive Absentees -->
+<a class="bg-surface-container-low p-space-sm rounded-lg flex items-center justify-between group hover:bg-surface-container transition-colors" href="#">
+<div class="flex items-center space-x-2 min-w-0">
+<span class="material-symbols-outlined text-secondary text-[18px] flex-shrink-0">warning</span>
+<div class="min-w-0">
+<p class="font-body-semibold text-body-semibold text-on-surface truncate">12 students absent for 3+ days</p>
+<p class="font-caption text-caption text-secondary truncate">Triggers welfare escalation alert</p>
+</div>
+</div>
+<div class="flex items-center text-primary-container font-body-semibold text-[13px] flex-shrink-0 ml-2">
+<span>Watchlist</span>
+<span class="material-symbols-outlined text-[16px]">chevron_right</span>
+</div>
+</a>
+<!-- Action 3: Pending Leaves -->
+<a class="bg-surface-container-low p-space-sm rounded-lg flex items-center justify-between group hover:bg-surface-container transition-colors" href="#">
+<div class="flex items-center space-x-2 min-w-0">
+<span class="material-symbols-outlined text-secondary text-[18px] flex-shrink-0">assignment_turned_in</span>
+<div class="min-w-0">
+<p class="font-body-semibold text-body-semibold text-on-surface truncate">6 pending leave requests</p>
+<p class="font-caption text-caption text-secondary truncate">Medical and family excusals</p>
+</div>
+</div>
+<div class="flex items-center text-primary-container font-body-semibold text-[13px] flex-shrink-0 ml-2">
+<span>Review (6)</span>
+<span class="material-symbols-outlined text-[16px]">chevron_right</span>
+</div>
+</a>
+</div>
+</div>
+<!-- Compact Weekly Attendance Trend -->
+<div class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm">
+<div class="flex items-center justify-between mb-3">
+<div>
+<h3 class="font-heading text-heading text-on-surface">Weekly Attendance Trend</h3>
+<p class="font-caption text-caption text-secondary">Past 5 instructional days • Target baseline: 90%</p>
+</div>
+<span class="font-caption text-caption text-secondary">APS Peshawar Rd</span>
+</div>
+<!-- 5-Day Bar Visual -->
+<div class="space-y-2 pt-2">
+<!-- Monday -->
+<div class="flex items-center space-x-2 text-[12px]">
+<span class="w-8 font-caption text-secondary">Mon</span>
+<div class="flex-1 bg-surface-container rounded-full h-4 overflow-hidden relative flex items-center">
+<div class="bg-primary-container h-full rounded-full" style="width: 92.4%"></div>
+<div class="absolute top-0 bottom-0 w-0.5 bg-outline z-10" style="left: 90%"></div>
+</div>
+<span class="w-12 text-right font-body-semibold text-on-surface">92.4%</span>
+</div>
+<!-- Tuesday -->
+<div class="flex items-center space-x-2 text-[12px]">
+<span class="w-8 font-caption text-secondary">Tue</span>
+<div class="flex-1 bg-surface-container rounded-full h-4 overflow-hidden relative flex items-center">
+<div class="bg-primary-container h-full rounded-full" style="width: 90.8%"></div>
+<div class="absolute top-0 bottom-0 w-0.5 bg-outline z-10" style="left: 90%"></div>
+</div>
+<span class="w-12 text-right font-body-semibold text-on-surface">90.8%</span>
+</div>
+<!-- Wednesday -->
+<div class="flex items-center space-x-2 text-[12px]">
+<span class="w-8 font-caption text-secondary">Wed</span>
+<div class="flex-1 bg-surface-container rounded-full h-4 overflow-hidden relative flex items-center">
+<div class="bg-primary-container h-full rounded-full" style="width: 93.0%"></div>
+<div class="absolute top-0 bottom-0 w-0.5 bg-outline z-10" style="left: 90%"></div>
+</div>
+<span class="w-12 text-right font-body-semibold text-on-surface">93.0%</span>
+</div>
+<!-- Thursday -->
+<div class="flex items-center space-x-2 text-[12px]">
+<span class="w-8 font-caption text-secondary">Thu</span>
+<div class="flex-1 bg-surface-container rounded-full h-4 overflow-hidden relative flex items-center">
+<div class="bg-primary-container h-full rounded-full" style="width: 91.5%"></div>
+<div class="absolute top-0 bottom-0 w-0.5 bg-outline z-10" style="left: 90%"></div>
+</div>
+<span class="w-12 text-right font-body-semibold text-on-surface">91.5%</span>
+</div>
+<!-- Friday (Previous) -->
+<div class="flex items-center space-x-2 text-[12px]">
+<span class="w-8 font-caption text-secondary">Fri</span>
+<div class="flex-1 bg-surface-container rounded-full h-4 overflow-hidden relative flex items-center">
+<div class="bg-error h-full rounded-full" style="width: 89.1%"></div>
+<div class="absolute top-0 bottom-0 w-0.5 bg-outline z-10" style="left: 90%"></div>
+</div>
+<span class="w-12 text-right font-body-semibold text-error">89.1%</span>
+</div>
+</div>
+<!-- Benchmark Legend -->
+<div class="flex items-center justify-between pt-3 mt-2 text-[11px] text-secondary">
+<div class="flex items-center space-x-1.5">
+<span class="w-2.5 h-0.5 bg-outline inline-block"></span>
+<span class="font-caption">90% Target Baseline</span>
+</div>
+<div class="flex items-center space-x-1.5">
+<span class="w-2 h-2 rounded-full bg-primary-container inline-block"></span>
+<span class="font-caption">Standard</span>
+<span class="w-2 h-2 rounded-full bg-error inline-block ml-1"></span>
+<span class="font-caption">Below Baseline</span>
+</div>
+</div>
+</div>
+<!-- Class-wise Roll Call Quick Look -->
+<div class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm">
+<div class="flex items-center justify-between mb-3">
+<h3 class="font-heading text-heading text-on-surface">Unreported Sections (4)</h3>
+<span class="font-caption text-caption text-error font-body-semibold">Late Submissions</span>
+</div>
+<div class="space-y-2">
+<!-- Section 1 -->
+<div class="flex items-center justify-between p-2 rounded-lg bg-surface-container-low">
+<div class="flex items-center space-x-2.5">
+<div class="w-8 h-8 rounded-full bg-secondary-container text-on-secondary-container flex items-center justify-center font-body-semibold text-[12px]">
+            9-B
+          </div>
+<div>
+<p class="font-body-semibold text-body-semibold text-on-surface leading-snug">Class 9-B (Biology)</p>
+<p class="font-caption text-caption text-secondary">Ustadh Salman Arshad • Room 14</p>
+</div>
+</div>
+<span class="font-caption text-caption text-error bg-error-container px-2 py-0.5 rounded">15m overdue</span>
+</div>
+<!-- Section 2 -->
+<div class="flex items-center justify-between p-2 rounded-lg bg-surface-container-low">
+<div class="flex items-center space-x-2.5">
+<div class="w-8 h-8 rounded-full bg-secondary-container text-on-secondary-container flex items-center justify-center font-body-semibold text-[12px]">
+            10-A
+          </div>
+<div>
+<p class="font-body-semibold text-body-semibold text-on-surface leading-snug">Class 10-A (Physics)</p>
+<p class="font-caption text-caption text-secondary">Ms. Hina Qureshi • Room 08</p>
+</div>
+</div>
+<span class="font-caption text-caption text-error bg-error-container px-2 py-0.5 rounded">15m overdue</span>
+</div>
+</div>
+</div>
+</div>
+<script>
+  function triggerRefresh(button) {
+    const icon = button.querySelector('.material-symbols-outlined');
+    icon.classList.add('animate-spin');
+    setTimeout(() => {
+      icon.classList.remove('animate-spin');
+    }, 700);
+  }
+
+  function sendBroadcastReminder(button) {
+    const originalContent = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<span class="material-symbols-outlined text-[16px]">done</span><span>Reminders Dispatched</span>';
+    button.classList.remove('bg-primary-container');
+    button.classList.add('bg-tertiary-container');
+    setTimeout(() => {
+      button.innerHTML = originalContent;
+      button.classList.remove('bg-tertiary-container');
+      button.classList.add('bg-primary-container');
+      button.disabled = false;
+    }, 2800);
+  }
+</script></main><nav class="fixed bottom-0 w-full z-50 pb-safe bg-surface/90 backdrop-blur-xl shadow-[0_-4px_16px_rgba(15,23,42,0.04)]" data-active-classes="text-primary-container font-body-semibold"><div class="h-16 px-space-xs flex items-center justify-around"><a aria-current="page" class="min-w-[48px] min-h-[48px] flex flex-col items-center justify-center gap-0.5 transition-colors flex-1 text-primary-container font-body-semibold" data-path="today-attendance" href="#"><span class="material-symbols-outlined text-[22px]">event_available</span><span class="font-caption text-caption">Today</span></a><a class="min-w-[48px] min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-secondary hover:text-on-surface transition-colors flex-1" data-path="teacher-classes" href="#"><span class="material-symbols-outlined text-[22px]">menu_book</span><span class="font-caption text-caption">Classes</span></a><a class="min-w-[48px] min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-secondary hover:text-on-surface transition-colors flex-1" data-path="attendance-reports" href="#"><span class="material-symbols-outlined text-[22px]">bar_chart</span><span class="font-caption text-caption">Reports</span></a><a class="min-w-[48px] min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-secondary hover:text-on-surface transition-colors flex-1" data-path="teacher-profile" href="#"><span class="material-symbols-outlined text-[22px]">person</span><span class="font-caption text-caption">Profile</span></a></div></nav></body></html>
