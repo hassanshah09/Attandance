@@ -254,12 +254,21 @@ export function formatNowTime(): string {
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const derived = crypto.pbkdf2Sync(password, salt, 10000, 32, 'sha256').toString('hex');
+  return `v2:${salt}:${derived}`;
 }
 
 export function verifyPassword(password: string, storedHash: string | null): boolean {
   if (!storedHash || !password) return false;
+  if (storedHash.startsWith('v2:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, originalHex] = parts;
+    const derived = crypto.pbkdf2Sync(password, salt, 10000, 32, 'sha256');
+    const original = Buffer.from(originalHex, 'hex');
+    if (derived.length !== original.length) return false;
+    return crypto.timingSafeEqual(derived, original);
+  }
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, originalHex] = parts;
@@ -279,7 +288,13 @@ export function generateIssuedPassword(): string {
   return DEFAULT_RELATIVE_PASSWORD;
 }
 
-const DEFAULT_PREHASH = hashPassword(DEFAULT_RELATIVE_PASSWORD);
+let cachedDefaultPrehash: string | null = null;
+function getDefaultPrehash(): string {
+  if (!cachedDefaultPrehash) {
+    cachedDefaultPrehash = hashPassword(DEFAULT_RELATIVE_PASSWORD);
+  }
+  return cachedDefaultPrehash;
+}
 
 function getGradeEntryForStudentNumber(num: number) {
   return (
@@ -313,7 +328,7 @@ function makeInitialUsers(): StoredUserRecord[] {
       subject: fac.subject,
       subjectDetails: fac.subjectDetails,
       bio: fac.bio,
-      passwordHash: DEFAULT_PREHASH,
+      passwordHash: getDefaultPrehash(),
       visiblePassword: DEFAULT_RELATIVE_PASSWORD,
       isActive: true,
     });
@@ -333,7 +348,7 @@ function makeInitialUsers(): StoredUserRecord[] {
       sectionCode: `${entry.code}-A`,
       guardianName: `${PAKISTANI_STUDENT_LAST[(i + 3) % PAKISTANI_STUDENT_LAST.length]} Family`,
       guardianContact: `+92 300 ${String(5500000 + i)}`,
-      passwordHash: DEFAULT_PREHASH,
+      passwordHash: getDefaultPrehash(),
       visiblePassword: DEFAULT_RELATIVE_PASSWORD,
       isActive: isInitialActive,
       previousIds: [],
@@ -644,7 +659,7 @@ export class MarkItStore {
               subject: fac.subject,
               subjectDetails: fac.subjectDetails,
               bio: fac.bio,
-              passwordHash: DEFAULT_PREHASH,
+              passwordHash: getDefaultPrehash(),
               visiblePassword: DEFAULT_RELATIVE_PASSWORD,
               isActive: true,
             });
@@ -673,19 +688,19 @@ export class MarkItStore {
         if (needsPwdSync) upgraded = true;
         loadedUsers.forEach((u) => {
           if (u.role !== 'admin' && !u.passwordHash) {
-            u.passwordHash = DEFAULT_PREHASH;
+            u.passwordHash = getDefaultPrehash();
             u.visiblePassword = DEFAULT_RELATIVE_PASSWORD;
             upgraded = true;
           } else if (u.role !== 'admin' && !u.visiblePassword) {
             u.visiblePassword = DEFAULT_RELATIVE_PASSWORD;
-            u.passwordHash = DEFAULT_PREHASH;
+            u.passwordHash = getDefaultPrehash();
             upgraded = true;
           } else if (
             needsPwdSync &&
             u.role !== 'admin' &&
             u.visiblePassword === DEFAULT_RELATIVE_PASSWORD
           ) {
-            u.passwordHash = DEFAULT_PREHASH;
+            u.passwordHash = getDefaultPrehash();
           }
           if (u.role === 'student') {
             const match = /^Std(\d+)$/i.exec(u.id);
@@ -856,15 +871,81 @@ export class MarkItStore {
     if (!user) return null;
     if (!verifyPassword(passwordInput, user.passwordHash)) return null;
 
+    let changed = false;
+    if (user.passwordHash && !user.passwordHash.startsWith('v2:')) {
+      user.passwordHash = hashPassword(passwordInput);
+      changed = true;
+    }
+
     // Activate account upon login and sync roster if student
     if (!user.isActive) {
       user.isActive = true;
       if (user.role === 'student') {
         this.syncClassRosterForGrade(user.className);
       }
+      changed = true;
+    }
+    if (changed) {
       this.save();
     }
     return user;
+  }
+
+  public exportStateSnapshot(): StoreState {
+    return JSON.parse(JSON.stringify(this.state)) as StoreState;
+  }
+
+  public importStateSnapshot(
+    rawInput: unknown
+  ): { ok: true; usersCount: number } | { error: string } {
+    if (!rawInput || typeof rawInput !== 'object') {
+      return { error: 'Invalid database backup file.' };
+    }
+    const parsed = rawInput as Partial<StoreState>;
+    if (!Array.isArray(parsed.users) || parsed.users.length === 0) {
+      return { error: 'Backup file does not contain users data.' };
+    }
+    if (!Array.isArray(parsed.classes) || parsed.classes.length === 0) {
+      return { error: 'Backup file does not contain classes data.' };
+    }
+    const todayKey = getTodayDateKey();
+    this.state = {
+      adminSetupDone: Boolean(parsed.adminSetupDone),
+      users: parsed.users.map((u) =>
+        u.role === 'admin' ? { ...u, visiblePassword: null } : u
+      ),
+      classes: parsed.classes,
+      attendanceByDate:
+        parsed.attendanceByDate && typeof parsed.attendanceByDate === 'object'
+          ? parsed.attendanceByDate
+          : { [todayKey]: cloneClassesForDate(parsed.classes, todayKey) },
+      teacherAllocations: Array.isArray(parsed.teacherAllocations)
+        ? parsed.teacherAllocations
+        : makeInitialAllocations(),
+      subjectClasses: Array.isArray(parsed.subjectClasses)
+        ? parsed.subjectClasses
+        : makeInitialSubjectClasses(),
+      leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
+      auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : [],
+      watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+      passwordResetRequests: Array.isArray(parsed.passwordResetRequests)
+        ? parsed.passwordResetRequests
+        : [],
+      sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
+      deviceBindings:
+        parsed.deviceBindings && typeof parsed.deviceBindings === 'object'
+          ? parsed.deviceBindings
+          : {},
+      annualLeaveLimit:
+        typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
+          ? parsed.annualLeaveLimit
+          : DEFAULT_ANNUAL_LEAVE_LIMIT,
+      broadcastSentAt: parsed.broadcastSentAt ?? null,
+      migratedAcademy123: true,
+    };
+    this.save();
+    return { ok: true, usersCount: this.state.users.length };
   }
 
   public getUserById(userId: string): StoredUserRecord | undefined {

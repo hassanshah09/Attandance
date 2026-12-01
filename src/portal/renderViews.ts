@@ -111,6 +111,12 @@ export interface PortalState {
   serverModalOpen: boolean;
   serverTestMessage: string | null;
   toast: string | null;
+  loginUserId: string;
+  loginPassword: string;
+  showLoginPassword: boolean;
+  setupAdminId: string;
+  setupAdminName: string;
+  setupAdminPassword: string;
   loginError: string | null;
   issuedCred: { id: string; name: string; className: string; password: string } | null;
 }
@@ -163,7 +169,9 @@ type IconName =
   | 'copy'
   | 'trash'
   | 'upload'
-  | 'grid';
+  | 'grid'
+  | 'eye'
+  | 'eye-off';
 
 function icon(name: IconName, cls = 'w-4 h-4'): string {
   const paths: Record<IconName, string> = {
@@ -245,6 +253,10 @@ function icon(name: IconName, cls = 'w-4 h-4'): string {
       '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
     grid:
       '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>',
+    eye:
+      '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    'eye-off':
+      '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/>',
   };
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true">${paths[name]}</svg>`;
 }
@@ -399,7 +411,7 @@ export function renderSplashScreen(state: PortalState): string {
             <div class="h-full bg-gradient-to-r from-amber-400 to-yellow-300 rounded-full animate-splash-progress"></div>
           </div>
           <div class="flex items-center justify-between text-[11px] text-slate-300 font-medium">
-            <span class="inline-flex items-center gap-1.5"><span class="spinner-ring"></span> Loading MarkIt (7s)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="spinner-ring"></span> Loading MarkIt</span>
             <button type="button" data-action="skip-splash" class="text-amber-300 hover:text-amber-200 underline cursor-pointer">Continue</button>
           </div>
         </div>
@@ -490,7 +502,7 @@ export function renderLoginScreen(state: PortalState): string {
       }
 
       <main class="flex-1 flex items-center justify-center p-4 sm:p-6">
-        <div class="w-full max-w-[430px] card-surface overflow-hidden animate-enter">
+        <div class="w-full max-w-[430px] card-surface overflow-hidden">
           <div class="h-1.5 bg-gradient-to-r from-[#0a2463] via-[#13368a] to-amber-400"></div>
           <div class="p-6 sm:p-8 space-y-6">
             <div class="space-y-1.5">
@@ -509,8 +521,8 @@ export function renderLoginScreen(state: PortalState): string {
             </div>
 
             ${
-              state.loginError
-                ? `<div class="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200 font-medium flex items-center gap-2.5 animate-enter">
+              state.loginError && state.busyAction !== 'login' && state.busyAction !== 'setup-admin'
+                ? `<div data-login-error class="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200 font-medium flex items-center gap-2.5 animate-enter">
                     ${icon('alert', 'w-4 h-4 shrink-0')}
                     <span>${esc(state.loginError)}</span>
                   </div>`
@@ -523,17 +535,22 @@ export function renderLoginScreen(state: PortalState): string {
               <form id="setup-admin-form" class="space-y-4">
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Admin ID</label>
-                  <input name="adminId" value="admin" required class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                  <input name="adminId" data-action="setup-admin-id" value="${esc(state.setupAdminId)}" required autocomplete="username" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Full Name</label>
-                  <input name="name" value="Tariq Mahmood" required class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                  <input name="name" data-action="setup-admin-name" value="${esc(state.setupAdminName)}" required class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Password (min 6 characters)</label>
-                  <input name="password" type="password" required minlength="6" placeholder="Create a password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                  <div class="relative">
+                    <input name="password" data-action="setup-admin-password" type="${state.showLoginPassword ? 'text' : 'password'}" value="${esc(state.setupAdminPassword)}" required minlength="6" autocomplete="new-password" placeholder="Create a password" class="w-full h-11 pl-3.5 pr-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                    <button type="button" data-action="toggle-login-password" aria-label="${state.showLoginPassword ? 'Hide password' : 'Show password'}" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer">
+                      ${icon(state.showLoginPassword ? 'eye-off' : 'eye', 'w-4 h-4')}
+                    </button>
+                  </div>
                 </div>
-                <button type="submit" class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer">
+                <button type="submit" ${state.busyAction === 'setup-admin' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-75 disabled:cursor-wait text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer">
                   ${busyBtnContent(state, 'setup-admin', 'Create Admin &amp; Start')}
                 </button>
               </form>
@@ -542,16 +559,21 @@ export function renderLoginScreen(state: PortalState): string {
               <form id="login-form" class="space-y-4">
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">User ID</label>
-                  <input name="userId" required placeholder="Enter your User ID" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                  <input name="userId" data-action="login-user-id" value="${esc(state.loginUserId)}" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Enter your User ID" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
                 </div>
                 <div>
                   <div class="flex items-center justify-between mb-1.5">
                     <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Password</label>
                     <button type="button" data-action="open-forgot-modal" class="text-xs font-semibold text-[#0a2463] dark:text-amber-400 hover:underline cursor-pointer">Forgot Password?</button>
                   </div>
-                  <input name="password" type="password" required placeholder="Enter your password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                  <div class="relative">
+                    <input name="password" data-action="login-password" type="${state.showLoginPassword ? 'text' : 'password'}" value="${esc(state.loginPassword)}" required autocomplete="current-password" placeholder="Enter your password" class="w-full h-11 pl-3.5 pr-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                    <button type="button" data-action="toggle-login-password" aria-label="${state.showLoginPassword ? 'Hide password' : 'Show password'}" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer">
+                      ${icon(state.showLoginPassword ? 'eye-off' : 'eye', 'w-4 h-4')}
+                    </button>
+                  </div>
                 </div>
-                <button type="submit" class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm">
+                <button type="submit" ${state.busyAction === 'login' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-75 disabled:cursor-wait text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm">
                   ${busyBtnContent(state, 'login', `<span>Sign In</span>${icon('chevron-right', 'w-4 h-4 text-amber-400')}`)}
                 </button>
               </form>
@@ -1049,7 +1071,7 @@ export function renderAppShell(state: PortalState): string {
 
         ${renderOfflineBanner(state)}
 
-        <main class="flex-1 p-4 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5 bg-white dark:bg-[#070d1b] animate-enter">
+        <main class="flex-1 p-4 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5 bg-white dark:bg-[#070d1b]">
           ${bodyHtml}
         </main>
       </div>
@@ -1876,7 +1898,7 @@ function renderAdminContent(state: PortalState): string {
           ${
             inspectingFilteredStudents.length === 0
               ? `<div class="py-8 text-center text-xs text-slate-500 dark:text-slate-400">No students match the selected filter.</div>`
-              : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">
+              : `<div data-scroll-box="inspect-roster" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">
                   ${inspectingFilteredStudents
                     .map((s) => {
                       const statusLabel = s.status === 'P' ? 'Present' : s.status === 'A' ? 'Absent' : 'Leave';
@@ -2289,6 +2311,24 @@ function renderAdminContent(state: PortalState): string {
 
   return `
     ${renderPasswordResetRequestsCard(state)}
+
+    <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div>
+        <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Database Backup &amp; Cloud Transfer</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Download a full database backup (.json) or restore your existing records directly into this live database.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <button type="button" data-action="download-db-backup" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer">
+          ${icon('download', 'w-4 h-4 text-amber-400')}
+          <span>${busyBtnContent(state, 'db-backup', 'Download Database (.json)')}</span>
+        </button>
+        <label class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer">
+          ${icon('upload', 'w-4 h-4')}
+          <span>${state.busyAction === 'db-restore' ? 'Restoring...' : 'Restore Database (.json)'}</span>
+          <input type="file" accept="application/json,.json" data-action="restore-db-input" class="hidden" />
+        </label>
+      </div>
+    </div>
 
     <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div>

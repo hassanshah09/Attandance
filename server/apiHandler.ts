@@ -202,7 +202,16 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   const method = req.method.toUpperCase();
 
   if (method === 'GET' && path === '/api/health') {
-    return jsonResponse({ ok: true, time: new Date().toISOString() }, 200, cors);
+    return jsonResponse(
+      {
+        ok: true,
+        dbReady: true,
+        adminSetupRequired: store.isAdminSetupRequired(),
+        time: new Date().toISOString(),
+      },
+      200,
+      cors
+    );
   }
 
   if (method === 'GET' && path === '/api/auth/status') {
@@ -257,6 +266,17 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     }
     const user = store.authenticateUser(userId, password);
     if (!user) {
+      const normalized = userId.trim().toLowerCase();
+      if ((normalized === 'admin' || normalized === 'principal') && store.isAdminSetupRequired()) {
+        return jsonResponse(
+          {
+            error: 'First-time setup required: create your Admin password to start.',
+            adminSetupRequired: true,
+          },
+          409,
+          cors
+        );
+      }
       return jsonResponse(
         { error: 'Incorrect User ID or password. Check with Admin or tap Forgot Password.' },
         401,
@@ -735,6 +755,31 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       message: `Annual leave limit updated to ${saved} days/year`,
     });
     return jsonResponse({ ok: true, annualLeaveLimit: saved }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/admin/db-backup') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    return jsonResponse(store.exportStateSnapshot(), 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/db-restore') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<unknown>(req);
+    const result = store.importStateSnapshot(body);
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastWorkspaceSync({
+      kind: 'db:restored',
+      message: `Database restored (${result.usersCount} accounts synced)`,
+    });
+    return jsonResponse({ ok: true, usersCount: result.usersCount }, 200, cors);
   }
 
   const leaveStatusMatch =

@@ -173,6 +173,12 @@ const state: PortalState = {
   serverModalOpen: false,
   serverTestMessage: null,
   toast: null,
+  loginUserId: '',
+  loginPassword: '',
+  showLoginPassword: false,
+  setupAdminId: 'admin',
+  setupAdminName: 'Tariq Mahmood',
+  setupAdminPassword: '',
   loginError: null,
   issuedCred: null,
 };
@@ -181,6 +187,7 @@ let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
 let ws: WebSocket | null = null;
 let splashTimer: number | null = null;
 let devicePollTimer: number | null = null;
+let lastRenderedAuth = false;
 const alertedNotifIds = new Set<string>();
 
 function applyThemeClass() {
@@ -553,13 +560,30 @@ function render() {
   if (!root) return;
   applyThemeClass();
 
+  const authChanged = lastRenderedAuth !== state.isAuthenticated;
+  lastRenderedAuth = state.isAuthenticated;
+  const savedScrollX = authChanged ? 0 : window.scrollX;
+  const savedScrollY = authChanged ? 0 : window.scrollY;
+  const savedBoxScrolls = new Map<string, number>();
+  if (!authChanged) {
+    document.querySelectorAll<HTMLElement>('[data-scroll-box]').forEach((box) => {
+      const key = box.dataset.scrollBox;
+      if (key) savedBoxScrolls.set(key, box.scrollTop);
+    });
+  }
+
   const activeEl = document.activeElement as HTMLInputElement | null;
   const focusAction = activeEl?.dataset?.action;
   const preserveFocus =
     focusAction === 'dir-search' ||
     focusAction === 'analytics-student-search' ||
     focusAction === 'registry-class-search' ||
-    focusAction === 'inspect-student-search';
+    focusAction === 'inspect-student-search' ||
+    focusAction === 'login-user-id' ||
+    focusAction === 'login-password' ||
+    focusAction === 'setup-admin-id' ||
+    focusAction === 'setup-admin-name' ||
+    focusAction === 'setup-admin-password';
   const selStart = preserveFocus && activeEl ? activeEl.selectionStart : null;
 
   const content = state.showSplash
@@ -576,12 +600,32 @@ function render() {
 
   bindEvents();
 
+  if (authChanged) {
+    window.scrollTo(0, 0);
+  } else {
+    window.scrollTo(savedScrollX, savedScrollY);
+    savedBoxScrolls.forEach((top, key) => {
+      const nextBox = document.querySelector<HTMLElement>(`[data-scroll-box="${key}"]`);
+      if (nextBox) nextBox.scrollTop = top;
+    });
+  }
+
   if (preserveFocus && focusAction) {
     const nextInput = document.querySelector<HTMLInputElement>(`[data-action="${focusAction}"]`);
     if (nextInput) {
       nextInput.focus();
-      if (selStart !== null) {
-        nextInput.setSelectionRange(selStart, selStart);
+      if (selStart !== null && nextInput.type !== 'password') {
+        try {
+          nextInput.setSelectionRange(selStart, selStart);
+        } catch {
+          // ignore input types that reject selection range
+        }
+      } else if (selStart !== null) {
+        try {
+          nextInput.setSelectionRange(selStart, selStart);
+        } catch {
+          // ignore
+        }
       }
     }
   }
@@ -602,6 +646,9 @@ async function handleSignOut() {
   state.notifPanelOpen = false;
   state.activeClassId = null;
   state.teacherReviewStage = false;
+  state.loginPassword = '';
+  state.loginError = null;
+  state.showLoginPassword = false;
   await clearDeviceUserInServiceWorker();
   if (tokenToRevoke && navigator.onLine) {
     fetch(buildApiUrl('/api/device/unregister'), {
@@ -627,9 +674,13 @@ async function handleSignOut() {
 function bindEvents() {
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (state.busyAction === 'login') return;
     const fd = new FormData(e.target as HTMLFormElement);
     const userId = String(fd.get('userId') || '').trim();
     const password = String(fd.get('password') || '');
+    state.loginUserId = userId;
+    state.loginPassword = password;
+    state.loginError = null;
     state.busyAction = 'login';
     render();
     const res = await api('/api/auth/login', {
@@ -642,15 +693,25 @@ function bindEvents() {
       localStorage.setItem(STORAGE_TOKEN_KEY, authToken!);
       alertedNotifIds.clear();
       state.loginError = null;
+      state.loginUserId = '';
+      state.loginPassword = '';
+      state.showLoginPassword = false;
+      state.showSplash = false;
       state.forgotModalOpen = false;
       state.forgotStatusText = null;
       state.adminTab = 'overview';
       state.teacherTab = 'today';
       state.studentTab = 'today';
       applyWorkspace(res.data);
-      await bindActiveDeviceUser(res.data.user.id);
+      render();
+      void bindActiveDeviceUser(res.data.user.id);
       connectWs();
       void pollDeviceNotifications();
+    } else if (res.data?.adminSetupRequired) {
+      state.adminSetupRequired = true;
+      state.loginError = null;
+      state.setupAdminId = userId || 'admin';
+      state.setupAdminPassword = password;
       render();
     } else {
       state.loginError = res.data?.error || 'Invalid ID or password';
@@ -660,15 +721,23 @@ function bindEvents() {
 
   document.getElementById('setup-admin-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (state.busyAction === 'setup-admin') return;
     const fd = new FormData(e.target as HTMLFormElement);
+    const adminId = String(fd.get('adminId') || 'admin').trim() || 'admin';
+    const name = String(fd.get('name') || 'Tariq Mahmood').trim() || 'Tariq Mahmood';
+    const password = String(fd.get('password') || '');
+    state.setupAdminId = adminId;
+    state.setupAdminName = name;
+    state.setupAdminPassword = password;
+    state.loginError = null;
     state.busyAction = 'setup-admin';
     render();
     const res = await api('/api/auth/setup-admin', {
       method: 'POST',
       body: JSON.stringify({
-        adminId: String(fd.get('adminId') || 'admin'),
-        name: String(fd.get('name') || 'Tariq Mahmood'),
-        password: String(fd.get('password') || ''),
+        adminId,
+        name,
+        password,
         deviceId: state.deviceId,
       }),
     });
@@ -678,10 +747,13 @@ function bindEvents() {
       localStorage.setItem(STORAGE_TOKEN_KEY, authToken!);
       state.adminSetupRequired = false;
       state.loginError = null;
+      state.setupAdminPassword = '';
+      state.showLoginPassword = false;
+      state.showSplash = false;
       applyWorkspace(res.data);
-      await bindActiveDeviceUser(res.data.user.id);
-      connectWs();
       render();
+      void bindActiveDeviceUser(res.data.user.id);
+      connectWs();
     } else {
       state.loginError = res.data?.error || 'Setup failed';
       render();
@@ -909,6 +981,7 @@ function bindEvents() {
       state.activeClassId = null;
       state.mobileDrawerOpen = false;
       render();
+      window.scrollTo(0, 0);
     };
   });
 
@@ -918,6 +991,47 @@ function bindEvents() {
       el.onclick = () => {
         if (splashTimer !== null) window.clearTimeout(splashTimer);
         state.showSplash = false;
+        render();
+      };
+    } else if (act === 'login-user-id') {
+      el.oninput = () => {
+        state.loginUserId = (el as HTMLInputElement).value;
+        if (state.loginError) {
+          state.loginError = null;
+          document.querySelector('[data-login-error]')?.remove();
+        }
+      };
+    } else if (act === 'login-password') {
+      el.oninput = () => {
+        state.loginPassword = (el as HTMLInputElement).value;
+        if (state.loginError) {
+          state.loginError = null;
+          document.querySelector('[data-login-error]')?.remove();
+        }
+      };
+    } else if (act === 'setup-admin-id') {
+      el.oninput = () => {
+        state.setupAdminId = (el as HTMLInputElement).value;
+        if (state.loginError) {
+          state.loginError = null;
+          document.querySelector('[data-login-error]')?.remove();
+        }
+      };
+    } else if (act === 'setup-admin-name') {
+      el.oninput = () => {
+        state.setupAdminName = (el as HTMLInputElement).value;
+      };
+    } else if (act === 'setup-admin-password') {
+      el.oninput = () => {
+        state.setupAdminPassword = (el as HTMLInputElement).value;
+        if (state.loginError) {
+          state.loginError = null;
+          document.querySelector('[data-login-error]')?.remove();
+        }
+      };
+    } else if (act === 'toggle-login-password') {
+      el.onclick = () => {
+        state.showLoginPassword = !state.showLoginPassword;
         render();
       };
     } else if (act === 'toggle-theme') {
@@ -1084,6 +1198,58 @@ function bindEvents() {
         });
         downloadExcelCsv(`MarkIt_Attendance_${state.selectedDate}.csv`, rows);
         showToast('Attendance Excel sheet downloaded');
+      };
+    } else if (act === 'download-db-backup') {
+      el.onclick = async () => {
+        if (state.busyAction === 'db-backup') return;
+        state.busyAction = 'db-backup';
+        render();
+        try {
+          const res = await api('/api/admin/db-backup');
+          if (!res.ok) {
+            showToast(res.data?.error || 'Could not download database backup');
+            return;
+          }
+          const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `markit-database-backup-${getTodayDateKey()}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Full database backup (.json) downloaded');
+        } finally {
+          state.busyAction = null;
+          render();
+        }
+      };
+    } else if (act === 'restore-db-input') {
+      el.onchange = async () => {
+        const inputEl = el as HTMLInputElement;
+        const file = inputEl.files?.[0];
+        if (!file) return;
+        state.busyAction = 'db-restore';
+        render();
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const res = await api('/api/admin/db-restore', {
+            method: 'POST',
+            body: JSON.stringify(parsed),
+          });
+          if (res.ok) {
+            await reloadWorkspace();
+            showToast(`Database restored (${res.data.usersCount} accounts live)`);
+          } else {
+            showToast(res.data?.error || 'Could not restore database');
+          }
+        } catch {
+          showToast('Invalid JSON backup file');
+        } finally {
+          inputEl.value = '';
+          state.busyAction = null;
+          render();
+        }
       };
     } else if (act === 'sync-cloud-db') {
       el.onclick = async () => {
@@ -1292,19 +1458,31 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-nudge-class]').forEach((el) => {
     el.onclick = async () => {
-      await api(`/api/admin/nudge/${el.dataset.nudgeClass}`, {
-        method: 'POST',
-        body: JSON.stringify({ dateKey: state.selectedDate }),
-      });
-      showToast('Reminder sent to Class Teacher');
+      if (el.dataset.pending === '1') return;
+      el.dataset.pending = '1';
+      try {
+        await api(`/api/admin/nudge/${el.dataset.nudgeClass}`, {
+          method: 'POST',
+          body: JSON.stringify({ dateKey: state.selectedDate }),
+        });
+        showToast('Reminder sent to Class Teacher');
+      } finally {
+        delete el.dataset.pending;
+      }
     };
   });
 
   document.querySelectorAll<HTMLElement>('[data-notify-guardian]').forEach((el) => {
     el.onclick = async () => {
-      await api(`/api/admin/watchlist/${el.dataset.notifyGuardian}/notify`, { method: 'POST' });
-      await reloadWorkspace();
-      showToast('Parent notified');
+      if (el.dataset.pending === '1') return;
+      el.dataset.pending = '1';
+      try {
+        await api(`/api/admin/watchlist/${el.dataset.notifyGuardian}/notify`, { method: 'POST' });
+        await reloadWorkspace();
+        showToast('Parent notified');
+      } finally {
+        delete el.dataset.pending;
+      }
     };
   });
 
@@ -1559,7 +1737,7 @@ async function bootstrap() {
       state.showSplash = false;
       render();
     }
-  }, 7000);
+  }, 1800);
 
   window.addEventListener('online', () => {
     state.isOnline = true;
@@ -1588,17 +1766,28 @@ async function bootstrap() {
     if (state.isOnline) {
       await reloadWorkspace();
       if (state.isAuthenticated) {
-        await bindActiveDeviceUser(state.currentUser.id);
+        if (splashTimer !== null) window.clearTimeout(splashTimer);
+        state.showSplash = false;
+        void bindActiveDeviceUser(state.currentUser.id);
         connectWs();
         void flushOfflineQueue();
         void pollDeviceNotifications();
       }
     } else {
       const cached = loadCachedWorkspaceForRememberedUser();
-      if (cached) applyWorkspace(cached);
+      if (cached) {
+        applyWorkspace(cached);
+        if (splashTimer !== null) window.clearTimeout(splashTimer);
+        state.showSplash = false;
+      }
     }
   } else {
-    await clearDeviceUserInServiceWorker();
+    void clearDeviceUserInServiceWorker();
+  }
+
+  if (state.showSplash && !authToken) {
+    if (splashTimer !== null) window.clearTimeout(splashTimer);
+    state.showSplash = false;
   }
 
   devicePollTimer = window.setInterval(() => {

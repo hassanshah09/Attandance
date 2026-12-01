@@ -169,7 +169,7 @@
 }
 
 .animate-splash-progress {
-  animation: splashProgressFill 7s linear forwards;
+  animation: splashProgressFill 1.8s linear forwards;
 }
 
 .animate-pulse-ring {
