@@ -146,7 +146,7 @@ service cloud.firestore {
         data.toDate is string && data.toDate.size() >= 1 && data.toDate.size() <= 32 &&
         data.days is number && data.days >= 1 && data.days <= 365 &&
         data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
-        data.status in ['Pending', 'Approved', 'Acknowledged'] &&
+        data.status in ['Pending', 'Approved', 'Rejected', 'Acknowledged'] &&
         isValidId(data.ownerUid) &&
         data.submittedAt is string && data.submittedAt.size() >= 1 && data.submittedAt.size() <= 64 &&
         data.updatedAt is timestamp;
@@ -176,9 +176,25 @@ service cloud.firestore {
         isValidId(data.targetUserId) && data.targetUserId.size() <= 64 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
-        data.type in ['promotion', 'attendance', 'leave', 'system'] &&
+        data.type in ['promotion', 'attendance', 'leave', 'system', 'password_reset'] &&
         data.read is bool &&
         data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPasswordResetRequest(data) {
+      return data.keys().hasAll(['id', 'userId', 'userName', 'userRole', 'className', 'source', 'status', 'requestedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'userName', 'userRole', 'className', 'source', 'reason', 'status', 'requestedAt', 'resolvedAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        isValidId(data.userId) && data.userId.size() <= 64 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.userRole in ['student', 'teacher', 'admin'] &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 64 &&
+        data.source in ['login_side', 'inner_side'] &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 300)) &&
+        data.status in ['Pending', 'Approved', 'Rejected'] &&
+        data.requestedAt is string && data.requestedAt.size() >= 1 && data.requestedAt.size() <= 64 &&
+        (!('resolvedAt' in data) || (data.resolvedAt is string && data.resolvedAt.size() <= 64)) &&
         data.updatedAt is timestamp;
     }
 
@@ -291,10 +307,9 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdminEmail());
       allow create: if isValidId(leaveId) && isVerifiedUser() && isValidLeaveRequest(incoming()) &&
         incoming().ownerUid == request.auth.uid &&
-        incoming().status == 'Pending' &&
+        (isAdmin() || incoming().status == 'Pending') &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(leaveId) && isAdmin() && isValidLeaveRequest(incoming()) &&
-        existing().status == 'Pending' &&
         incoming().id == existing().id &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().updatedAt == request.time &&
@@ -335,6 +350,18 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['assignedSectionCodes', 'updatedAt']);
       allow delete: if isValidId(teacherId) && isAdmin();
+    }
+
+    match /password_reset_requests/{requestId} {
+      allow get: if isValidId(requestId) && isAdmin();
+      allow list: if isBootstrappedAdminEmail();
+      allow create: if isValidId(requestId) && isAdmin() && isValidPasswordResetRequest(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isAdmin() && isValidPasswordResetRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedAt', 'updatedAt']);
+      allow delete: if isValidId(requestId) && isAdmin();
     }
   }
 }

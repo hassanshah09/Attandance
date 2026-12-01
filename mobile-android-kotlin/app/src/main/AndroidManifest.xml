@@ -8,6 +8,8 @@
 
     <application
         android:allowBackup="true"
+        android:icon="@drawable/markit_logo"
+        android:roundIcon="@drawable/markit_logo"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.MarkItCampus"

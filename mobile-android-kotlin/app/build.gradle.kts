@@ -80,6 +80,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.11.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // Firebase (Firestore, Auth, Cloud Messaging)
     val firebaseBom = platform("com.google.firebase:firebase-bom:33.7.0")

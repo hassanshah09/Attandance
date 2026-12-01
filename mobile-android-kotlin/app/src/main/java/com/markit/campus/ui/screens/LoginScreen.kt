@@ -1,5 +1,6 @@
 package com.markit.campus.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -11,14 +12,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.markit.campus.ui.theme.GoldAccent
-import com.markit.campus.ui.theme.NavyPrimary
+import com.markit.campus.R
 import com.markit.campus.viewmodel.MarkItUiState
 
 @Composable
@@ -26,14 +28,20 @@ fun LoginScreen(
     ui: MarkItUiState,
     onLogin: (String, String) -> Unit,
     onSetupAdmin: (String, String, String) -> Unit,
+    onSubmitForgotPassword: (String, String?) -> Unit,
+    onCheckForgotStatus: (String) -> Unit,
+    onClearForgotStatus: () -> Unit,
     onUpdateServerUrl: (String) -> Unit,
     onToggleTheme: () -> Unit
 ) {
     var userId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var adminName by remember { mutableStateOf("Campus Administrator") }
+    var adminName by remember { mutableStateOf("School Principal & Admin") }
     var showPassword by remember { mutableStateOf(false) }
     var showServerDialog by remember { mutableStateOf(false) }
+    var showForgotDialog by remember { mutableStateOf(false) }
+    var forgotId by remember { mutableStateOf("") }
+    var forgotReason by remember { mutableStateOf("") }
     var serverInput by remember(ui.serverUrl) { mutableStateOf(ui.serverUrl) }
 
     Box(
@@ -58,18 +66,14 @@ fun LoginScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
+                    Image(
+                        painter = painterResource(id = R.drawable.markit_logo),
+                        contentDescription = "MarkIt Logo",
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(40.dp)
-                            .background(NavyPrimary, RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = GoldAccent
-                        )
-                    }
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
                     Column {
                         Text(
                             text = "MarkIt",
@@ -77,7 +81,7 @@ fun LoginScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Real-Time Attendance Portal",
+                            text = "School Attendance Portal",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -86,7 +90,7 @@ fun LoginScreen(
 
                 Row {
                     IconButton(onClick = { showServerDialog = true }) {
-                        Icon(Icons.Rounded.SettingsEthernet, contentDescription = "Server URL")
+                        Icon(Icons.Rounded.SettingsEthernet, contentDescription = "Server Address")
                     }
                     IconButton(onClick = onToggleTheme) {
                         Icon(
@@ -109,143 +113,199 @@ fun LoginScreen(
                     modifier = Modifier.padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                        Text(
-                            text = if (ui.adminSetupRequired) "Initialize Campus Admin" else "Portal Sign In",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontSize = 22.sp
-                        )
-                        Text(
-                            text = if (ui.adminSetupRequired)
-                                "Create your master Admin & Principal account to provision IDs and attendance sheets."
-                            else
-                                "Enter your assigned Student ID, Teacher ID, or Admin/Principal ID to access live records.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Text(
+                        text = if (ui.adminSetupRequired) "Set Up Admin Account" else "Sign In to MarkIt",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (ui.adminSetupRequired)
+                            "Create your Admin account to manage teachers, students, and daily attendance."
+                        else
+                            "Enter your User ID and password to continue.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
-                        if (ui.errorMessage != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    text = ui.errorMessage,
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
-                        }
-
-                        if (ui.adminSetupRequired) {
-                            OutlinedTextField(
-                                value = adminName,
-                                onValueChange = { adminName = it },
-                                label = { Text("Administrator Full Name") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = userId,
-                            onValueChange = { userId = it },
-                            label = {
-                                Text(
-                                    if (ui.adminSetupRequired) "Admin ID"
-                                    else "User ID"
-                                )
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Password") },
-                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                            trailingIcon = {
-                                IconButton(onClick = { showPassword = !showPassword }) {
-                                    Icon(
-                                        imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = "Toggle password"
-                                    )
-                                }
-                            },
-                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-
-                        Button(
-                            onClick = {
-                                if (ui.adminSetupRequired) {
-                                    onSetupAdmin(userId.ifBlank { "admin" }, adminName, password)
-                                } else {
-                                    onLogin(userId.trim(), password)
-                                }
-                            },
-                            enabled = !ui.isLoading && password.isNotBlank() && (ui.adminSetupRequired || userId.isNotBlank()),
-                            modifier = Modifier.fillMaxWidth().height(52.dp),
-                            shape = RoundedCornerShape(14.dp)
+                    if (ui.errorMessage != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp)
                         ) {
-                            if (ui.isLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Text(
-                                    text = if (ui.adminSetupRequired) "Create Admin & Launch" else "Sign In",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.CloudDone,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
                             Text(
-                                text = "Connected to Firebase Firestore & Live WebSocket Push Sync",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = ui.errorMessage,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
                             )
                         }
+                    }
+
+                    if (ui.adminSetupRequired) {
+                        OutlinedTextField(
+                            value = adminName,
+                            onValueChange = { adminName = it },
+                            label = { Text("Administrator Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = userId,
+                        onValueChange = { userId = it },
+                        label = {
+                            Text(if (ui.adminSetupRequired) "Admin ID" else "User ID")
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Password") },
+                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Show password"
+                                )
+                            }
+                        },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+
+                    Button(
+                        onClick = {
+                            if (ui.adminSetupRequired) {
+                                onSetupAdmin(userId.ifBlank { "admin" }, adminName, password)
+                            } else {
+                                onLogin(userId.trim(), password)
+                            }
+                        },
+                        enabled = !ui.isLoading && password.isNotBlank() && (ui.adminSetupRequired || userId.isNotBlank()),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        if (ui.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text(
+                                text = if (ui.adminSetupRequired) "Create Admin & Open" else "Sign In",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (!ui.adminSetupRequired) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = {
+                                forgotId = userId.trim()
+                                showForgotDialog = true
+                            }) {
+                                Text("Forgot Password?")
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    if (showServerDialog) {
+    if (showForgotDialog) {
         AlertDialog(
-            onDismissRequest = { showServerDialog = false },
-            title = { Text("MarkIt Server Endpoint") },
+            onDismissRequest = {
+                onClearForgotStatus()
+                showForgotDialog = false
+            },
+            title = { Text("Forgot Password — Ask Admin") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Pick a preset or enter your live Cloud Run / LAN URL for USB phone testing.",
+                        "Enter your User ID to send a reset request to Admin (marked as from Login Screen).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = forgotId,
+                        onValueChange = { forgotId = it },
+                        label = { Text("Your User ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = forgotReason,
+                        onValueChange = { forgotReason = it },
+                        label = { Text("Note for Admin (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (ui.forgotStatusMessage != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = ui.forgotStatusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = forgotId.isNotBlank(),
+                    onClick = { onSubmitForgotPassword(forgotId, forgotReason.ifBlank { null }) }
+                ) { Text("Ask Admin") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        enabled = forgotId.isNotBlank(),
+                        onClick = { onCheckForgotStatus(forgotId) }
+                    ) { Text("Check Status") }
+                    TextButton(onClick = {
+                        onClearForgotStatus()
+                        showForgotDialog = false
+                    }) { Text("Close") }
+                }
+            }
+        )
+    }
+
+    if (showServerDialog) {
+        AlertDialog(
+            onDismissRequest = { showServerDialog = false },
+            title = { Text("Server Address") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Choose Shared Cloud Server or enter your local PC/LAN address for phone testing.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = serverInput.contains("ais-pre-"),
                             onClick = { serverInput = com.markit.campus.BuildConfig.MARKIT_BASE_URL },
-                            label = { Text("Live Shared") }
+                            label = { Text("Live Cloud") }
                         )
                         FilterChip(
                             selected = serverInput.contains("ais-dev-"),

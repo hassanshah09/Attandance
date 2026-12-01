@@ -1,0 +1,1087 @@
+import crypto from 'node:crypto';
+import {
+  type AttendanceStatus,
+  getTodayDateKey,
+  type UserProfile,
+  type UserRole,
+} from '../src/types/markit.ts';
+import { MarkItStore, type PersistedSession, type StoredUserRecord } from './store.ts';
+
+export interface PushAlertPayload {
+  title: string;
+  body: string;
+  targetRole?: UserRole;
+  targetUserIds?: string[];
+}
+
+export interface ApiContext {
+  store: MarkItStore;
+  broadcastWorkspaceSync: (
+    eventSummary?: { kind: string; message: string },
+    pushAlert?: PushAlertPayload
+  ) => void;
+  onUserIdRedirects?: (redirectMap: Map<string, string>) => void;
+  allowedOriginsEnv?: string;
+  appUrlEnv?: string;
+}
+
+export function toUserProfile(u: StoredUserRecord): UserProfile {
+  const display = u.nickname || u.name;
+  const parts = display.replace(/^(Sir|Ms\.|Mr\.|Ustadh)\s+/i, '').trim().split(/\s+/);
+  const initials = parts
+    .slice(0, 2)
+    .map((p) => p[0] || '')
+    .join('')
+    .toUpperCase();
+
+  return {
+    id: u.id,
+    role: u.role,
+    name: u.name,
+    nickname: u.nickname,
+    bio: u.bio,
+    subjectDetails: u.subjectDetails,
+    title:
+      u.role === 'admin'
+        ? 'Admin & Principal'
+        : u.role === 'teacher'
+        ? `${u.subjectDetails || u.subject || 'Faculty'} Teacher`
+        : `${u.className} · ${u.id}`,
+    subtitle:
+      u.role === 'admin'
+        ? 'Campus Administration'
+        : u.role === 'teacher'
+        ? `${u.subjectDetails || u.subject || 'Faculty'}`
+        : u.className,
+    className: u.className,
+    sectionCode: u.sectionCode,
+    initials: initials || 'MK',
+    campusCode: 'MK-01',
+    campusName: 'MarkIt School Portal',
+  };
+}
+
+export function doesPushMatchUser(
+  pushAlert: PushAlertPayload | undefined,
+  user: StoredUserRecord
+): boolean {
+  if (!pushAlert) return false;
+  if (pushAlert.targetRole && pushAlert.targetRole === user.role) return true;
+  if (pushAlert.targetUserIds && pushAlert.targetUserIds.length > 0) {
+    const lowerId = user.id.toLowerCase();
+    return pushAlert.targetUserIds.some((id) => id.toLowerCase() === lowerId);
+  }
+  return false;
+}
+
+export function isAllowedOrigin(
+  origin: string | null | undefined,
+  allowedOriginsEnv = '',
+  appUrlEnv = ''
+): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    const extraOrigins = allowedOriginsEnv
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+    const appUrl = appUrlEnv.trim().replace(/\/+$/, '');
+    const normalized = `${parsed.protocol}//${parsed.host}`;
+    if (extraOrigins.includes(normalized) || (appUrl && appUrl === normalized)) {
+      return true;
+    }
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    }
+    if (parsed.protocol !== 'https:') return false;
+    return (
+      parsed.hostname.endsWith('.workers.dev') ||
+      parsed.hostname.endsWith('.pages.dev') ||
+      parsed.hostname.endsWith('.netlify.app') ||
+      parsed.hostname.endsWith('.onrender.com') ||
+      parsed.hostname.endsWith('.up.railway.app') ||
+      parsed.hostname.endsWith('.run.app') ||
+      parsed.hostname.endsWith('.web.app') ||
+      parsed.hostname.endsWith('.firebaseapp.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function buildCorsHeaders(
+  origin: string | null | undefined,
+  allowedOriginsEnv = '',
+  appUrlEnv = ''
+): Record<string, string> {
+  if (origin && isAllowedOrigin(origin, allowedOriginsEnv, appUrlEnv)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      Vary: 'Origin',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+  }
+  return {};
+}
+
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  corsHeaders: Record<string, string> = {}
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...corsHeaders,
+    },
+  });
+}
+
+async function readJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
+  try {
+    const text = await req.text();
+    if (!text.trim()) return {} as T;
+    const parsed = JSON.parse(text);
+    return (parsed && typeof parsed === 'object' ? parsed : {}) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+function extractBearerToken(req: Request): string | null {
+  const header = req.headers.get('authorization');
+  if (!header || !header.startsWith('Bearer ')) return null;
+  return header.slice(7).trim() || null;
+}
+
+function authenticateRequest(
+  req: Request,
+  store: MarkItStore,
+  corsHeaders: Record<string, string>
+): { session: PersistedSession; userRecord: StoredUserRecord } | Response {
+  const token = extractBearerToken(req);
+  if (!token) {
+    return jsonResponse({ error: 'Authentication required' }, 401, corsHeaders);
+  }
+  const session = store.getSession(token);
+  if (!session) {
+    return jsonResponse({ error: 'Invalid or expired session' }, 401, corsHeaders);
+  }
+  const userRecord = store.getUserById(session.userId);
+  if (!userRecord) {
+    return jsonResponse({ error: 'Account no longer exists' }, 401, corsHeaders);
+  }
+  return { session, userRecord };
+}
+
+function requireRole(
+  userRecord: StoredUserRecord,
+  allowed: UserRole[],
+  corsHeaders: Record<string, string>
+): Response | null {
+  if (!allowed.includes(userRecord.role)) {
+    return jsonResponse({ error: 'Insufficient permissions for this action' }, 403, corsHeaders);
+  }
+  return null;
+}
+
+export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
+  const { store, broadcastWorkspaceSync, onUserIdRedirects, allowedOriginsEnv, appUrlEnv } = ctx;
+  const origin = req.headers.get('origin');
+  const cors = buildCorsHeaders(origin, allowedOriginsEnv, appUrlEnv);
+
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: cors });
+  }
+
+  const url = new URL(req.url);
+  const path = url.pathname;
+  const method = req.method.toUpperCase();
+
+  if (method === 'GET' && path === '/api/health') {
+    return jsonResponse({ ok: true, time: new Date().toISOString() }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/auth/status') {
+    return jsonResponse({ adminSetupRequired: store.isAdminSetupRequired() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/auth/setup-admin') {
+    if (!store.isAdminSetupRequired()) {
+      return jsonResponse({ error: 'Admin account is already configured.' }, 403, cors);
+    }
+    const body = await readJsonBody<{
+      adminId?: string;
+      name?: string;
+      password?: string;
+      deviceId?: string;
+    }>(req);
+    const { adminId, name, password, deviceId } = body;
+    if (!password || typeof password !== 'string' || password.trim().length < 6) {
+      return jsonResponse({ error: 'Admin password must be at least 6 characters.' }, 400, cors);
+    }
+    const admin = store.setupInitialAdmin(password.trim(), adminId || 'admin', name);
+    const token = crypto.randomBytes(32).toString('hex');
+    store.saveSession({
+      token,
+      userId: admin.id,
+      role: admin.role,
+      dateKey: getTodayDateKey(),
+      deviceId: typeof deviceId === 'string' ? deviceId.trim() : undefined,
+      createdAt: Date.now(),
+    });
+    return jsonResponse(
+      {
+        token,
+        user: toUserProfile(admin),
+        workspace: store.getWorkspaceForUser(admin),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/auth/login') {
+    const body = await readJsonBody<{
+      userId?: string;
+      password?: string;
+      dateKey?: string;
+      deviceId?: string;
+    }>(req);
+    const { userId, password, dateKey, deviceId } = body;
+    if (!userId || !password || typeof userId !== 'string' || typeof password !== 'string') {
+      return jsonResponse({ error: 'User ID and password are required.' }, 400, cors);
+    }
+    const user = store.authenticateUser(userId, password);
+    if (!user) {
+      return jsonResponse(
+        { error: 'Incorrect User ID or password. Check with Admin or tap Forgot Password.' },
+        401,
+        cors
+      );
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    const resolvedDate =
+      dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : getTodayDateKey();
+    store.saveSession({
+      token,
+      userId: user.id,
+      role: user.role,
+      dateKey: resolvedDate,
+      deviceId: typeof deviceId === 'string' ? deviceId.trim() : undefined,
+      createdAt: Date.now(),
+    });
+    return jsonResponse(
+      {
+        token,
+        user: toUserProfile(user),
+        workspace: store.getWorkspaceForUser(user, resolvedDate),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/auth/logout') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const body = await readJsonBody<{ deviceId?: string }>(req);
+    if (body.deviceId && typeof body.deviceId === 'string') {
+      store.clearDeviceBinding(body.deviceId);
+    } else if (auth.session.deviceId) {
+      store.clearDeviceBinding(auth.session.deviceId);
+    }
+    store.deleteSession(auth.session.token);
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/workspace') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const qDate = url.searchParams.get('dateKey') || undefined;
+    const qYearRaw = url.searchParams.get('year');
+    const qYear = qYearRaw ? parseInt(qYearRaw, 10) : undefined;
+    const resolvedYear = qYear && !Number.isNaN(qYear) ? qYear : undefined;
+    const resolvedDate =
+      qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate)
+        ? qDate
+        : auth.session.dateKey || getTodayDateKey();
+    auth.session.dateKey = resolvedDate;
+    store.updateSessionDate(auth.session.token, resolvedDate);
+    return jsonResponse(
+      {
+        user: toUserProfile(auth.userRecord),
+        workspace: store.getWorkspaceForUser(auth.userRecord, resolvedDate, resolvedYear),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/auth/change-password') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const { newPassword } = await readJsonBody<{ newPassword?: string }>(req);
+    if (!newPassword || typeof newPassword !== 'string' || newPassword.trim().length < 6) {
+      return jsonResponse({ error: 'Password must be at least 6 characters.' }, 400, cors);
+    }
+    store.changeOwnProfile(auth.userRecord.id, { newPassword: newPassword.trim() });
+    broadcastWorkspaceSync({
+      kind: 'profile:updated',
+      message: `${auth.userRecord.id} updated password`,
+    });
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/auth/update-profile') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const { name, nickname, bio, subjectDetails, newPassword } = await readJsonBody<{
+      name?: string;
+      nickname?: string;
+      bio?: string;
+      subjectDetails?: string;
+      newPassword?: string;
+    }>(req);
+    const cleanName = typeof name === 'string' ? name.trim() : undefined;
+    const cleanPwd = typeof newPassword === 'string' ? newPassword.trim() : '';
+
+    if (cleanName !== undefined && cleanName.length > 0 && cleanName.length < 2) {
+      return jsonResponse({ error: 'Name must be at least 2 characters.' }, 400, cors);
+    }
+    if (cleanPwd && cleanPwd.length < 6) {
+      return jsonResponse({ error: 'New password must be at least 6 characters.' }, 400, cors);
+    }
+
+    const updated = store.changeOwnProfile(auth.userRecord.id, {
+      name: cleanName && cleanName.length >= 2 ? cleanName : undefined,
+      nickname: typeof nickname === 'string' ? nickname : undefined,
+      bio: typeof bio === 'string' ? bio : undefined,
+      subjectDetails: typeof subjectDetails === 'string' ? subjectDetails : undefined,
+      newPassword: cleanPwd || undefined,
+    });
+    if (!updated) {
+      return jsonResponse({ error: 'Account not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync({
+      kind: 'profile:updated',
+      message: `${updated.name} updated profile`,
+    });
+    return jsonResponse({ ok: true, user: toUserProfile(updated) }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/auth/forgot-password') {
+    const { userId, source, reason } = await readJsonBody<{
+      userId?: string;
+      source?: 'login_side' | 'inner_side';
+      reason?: string;
+    }>(req);
+    if (!userId || typeof userId !== 'string' || !userId.trim()) {
+      return jsonResponse({ error: 'Please enter your User ID.' }, 400, cors);
+    }
+    const resolvedSource = source === 'inner_side' ? 'inner_side' : 'login_side';
+    const result = store.submitForgotPasswordRequest(userId.trim(), resolvedSource, reason);
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 404, cors);
+    }
+    const sourceText =
+      resolvedSource === 'login_side' ? 'From Login Screen' : 'From Inside App (Profile)';
+    broadcastWorkspaceSync(
+      {
+        kind: 'password_reset:requested',
+        message: `${result.request.userName} (${result.request.userId}) requested password reset (${sourceText})`,
+      },
+      {
+        title: `Password Reset Request · ${result.request.userId}`,
+        body: `${result.request.userName} requested a password reset (${sourceText}).`,
+        targetRole: 'admin',
+      }
+    );
+    return jsonResponse({ request: result.request }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/auth/forgot-status') {
+    const userId = String(url.searchParams.get('userId') || '').trim();
+    if (!userId) {
+      return jsonResponse({ error: 'userId query parameter is required.' }, 400, cors);
+    }
+    const latest = store.getLatestResetRequestForUser(userId);
+    if (!latest) {
+      return jsonResponse({ found: false }, 200, cors);
+    }
+    return jsonResponse(
+      {
+        found: true,
+        status: latest.status,
+        source: latest.source,
+        requestedAt: latest.requestedAt,
+        resolvedAt: latest.resolvedAt,
+        hint:
+          latest.status === 'Approved'
+            ? 'Approved by Admin. Sign in with the new password set by Admin.'
+            : latest.status === 'Rejected'
+            ? 'Declined by Admin. Please contact Admin office.'
+            : 'Waiting for Admin approval.',
+      },
+      200,
+      cors
+    );
+  }
+
+  const resolveResetMatch = /^\/api\/admin\/password-resets\/([^/]+)\/resolve$/.exec(path);
+  if (method === 'POST' && resolveResetMatch) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const requestId = decodeURIComponent(resolveResetMatch[1]);
+    const { action, newPassword } = await readJsonBody<{
+      action?: 'approve' | 'reject';
+      newPassword?: string;
+    }>(req);
+    if (action !== 'approve' && action !== 'reject') {
+      return jsonResponse({ error: 'Action must be approve or reject.' }, 400, cors);
+    }
+    if (newPassword && newPassword.trim().length > 0 && newPassword.trim().length < 4) {
+      return jsonResponse({ error: 'New password must be at least 4 characters.' }, 400, cors);
+    }
+    const result = store.resolveForgotPasswordRequest(
+      requestId,
+      action,
+      auth.userRecord.id,
+      newPassword
+    );
+    if (!result) {
+      return jsonResponse({ error: 'Password reset request not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync(
+      {
+        kind: 'password_reset:resolved',
+        message: `Password reset ${result.request.status.toLowerCase()} for ${result.request.userId}`,
+      },
+      {
+        title: action === 'approve' ? 'Password Reset Approved' : 'Password Reset Declined',
+        body:
+          action === 'approve'
+            ? `Admin reset your password. Sign in with: ${result.issuedPassword}`
+            : 'Your password reset request was declined by Admin.',
+        targetUserIds: [result.request.userId],
+      }
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/users') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { id, role, name, className, password, subject, guardianName, guardianContact } =
+      await readJsonBody<{
+        id?: string;
+        role?: 'student' | 'teacher';
+        name?: string;
+        className?: string;
+        password?: string;
+        subject?: string;
+        guardianName?: string;
+        guardianContact?: string;
+      }>(req);
+    if (!id || !role || !name || (role !== 'student' && role !== 'teacher')) {
+      return jsonResponse(
+        { error: 'Valid ID, role (student/teacher), and name are required.' },
+        400,
+        cors
+      );
+    }
+    if (password && password.trim().length > 0 && password.trim().length < 4) {
+      return jsonResponse({ error: 'Password must be at least 4 characters.' }, 400, cors);
+    }
+    const result = store.provisionOrUpdateUser({
+      id,
+      role,
+      name,
+      className: className || 'Nursery',
+      password,
+      subject,
+      guardianName,
+      guardianContact,
+      actorId: auth.userRecord.id,
+    });
+    broadcastWorkspaceSync({
+      kind: 'directory:updated',
+      message: `Credential provisioned for ${result.user.id}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  const resetUserPwdMatch = /^\/api\/admin\/users\/([^/]+)\/reset-password$/.exec(path);
+  if (method === 'POST' && resetUserPwdMatch) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const targetId = decodeURIComponent(resetUserPwdMatch[1]);
+    const { password } = await readJsonBody<{ password?: string }>(req);
+    const result = store.resetUserPassword(targetId, password, auth.userRecord.id);
+    if (!result) {
+      return jsonResponse({ error: 'User ID not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync({
+      kind: 'directory:updated',
+      message: `Password issued for ${result.user.id}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/bulk-activate') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { className, reissueAll } = await readJsonBody<{
+      className?: string;
+      reissueAll?: boolean;
+    }>(req);
+    if (!className) {
+      return jsonResponse({ error: 'className is required.' }, 400, cors);
+    }
+    const issued = store.bulkActivateClassPasswords(
+      className,
+      auth.userRecord.id,
+      Boolean(reissueAll)
+    );
+    broadcastWorkspaceSync({
+      kind: 'directory:updated',
+      message: `${issued.length} credentials issued in ${className}`,
+    });
+    return jsonResponse({ issued }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/promote-class') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { fromClassName } = await readJsonBody<{ fromClassName?: string }>(req);
+    if (!fromClassName) {
+      return jsonResponse({ error: 'Source class name is required.' }, 400, cors);
+    }
+    const result = store.promoteClass(fromClassName, auth.userRecord.id);
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    if (result.idRedirects) {
+      const redirectMap = new Map(
+        result.idRedirects.map((r) => [r.oldId.toLowerCase(), r.newId])
+      );
+      store.redirectSessionUserIds(redirectMap);
+      onUserIdRedirects?.(redirectMap);
+    }
+    const promotedIds = (result.idRedirects || []).map((r) => r.newId);
+    broadcastWorkspaceSync(
+      {
+        kind: 'class:promoted',
+        message: `${result.fromClassName} promoted to ${result.toClassName} (${result.promotedCount} students updated)`,
+      },
+      {
+        title: `Promoted to ${result.toClassName}`,
+        body: `Class ${result.fromClassName} promoted to ${result.toClassName}. Check your updated Student ID.`,
+        targetUserIds: promotedIds,
+      }
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && (path === '/api/admin/roster' || path === '/api/admin/allocations')) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { teacherId, sectionCodes } = await readJsonBody<{
+      teacherId?: string;
+      sectionCodes?: string[];
+    }>(req);
+    if (!teacherId || !Array.isArray(sectionCodes)) {
+      return jsonResponse({ error: 'teacherId and sectionCodes array required.' }, 400, cors);
+    }
+    const updated = store.publishTeacherRoster(teacherId, sectionCodes, auth.userRecord.id);
+    if (!updated) {
+      return jsonResponse({ error: 'Teacher allocation record not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync(
+      { kind: 'roster:updated', message: `Classes updated for ${updated.name}` },
+      {
+        title: 'Class Roster Updated',
+        body: `Admin updated your assigned classes: ${sectionCodes.join(', ') || 'None'}`,
+        targetUserIds: [updated.teacherId],
+      }
+    );
+    return jsonResponse({ allocation: updated }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/incharge') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { gradeCode, teacherId } = await readJsonBody<{
+      gradeCode?: string;
+      teacherId?: string;
+    }>(req);
+    if (!gradeCode || !teacherId) {
+      return jsonResponse({ error: 'Class and teacherId are required.' }, 400, cors);
+    }
+    const result = store.assignClassIncharge(gradeCode, teacherId, auth.userRecord.id);
+    if (!result) {
+      return jsonResponse({ error: 'Class or teacher not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync(
+      {
+        kind: 'incharge:updated',
+        message: `${result.grade.name} Class Teacher set to ${result.teacher.name}`,
+      },
+      {
+        title: `Class Teacher Assigned · ${result.grade.name}`,
+        body: `You are now Class Teacher for ${result.grade.name} daily attendance.`,
+        targetUserIds: [result.teacher.id],
+      }
+    );
+    return jsonResponse({ ok: true, grade: result.grade, teacherId: result.teacher.id }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/subjects') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { id, className, subjectName, teacherId, schedule, room } = await readJsonBody<{
+      id?: string;
+      className?: string;
+      subjectName?: string;
+      teacherId?: string;
+      schedule?: string;
+      room?: string;
+    }>(req);
+    if (!className || !subjectName || !teacherId) {
+      return jsonResponse({ error: 'Class, subject name, and teacher are required.' }, 400, cors);
+    }
+    const result = store.createOrUpdateSubjectClass({
+      id,
+      className,
+      subjectName,
+      teacherId,
+      schedule,
+      room,
+      actorId: auth.userRecord.id,
+    });
+    if (!result) {
+      return jsonResponse({ error: 'Valid class and teacher are required.' }, 404, cors);
+    }
+    broadcastWorkspaceSync(
+      {
+        kind: 'subject:updated',
+        message: `${result.item.className} · ${result.item.subjectName} (${result.enrolledCount} students)`,
+      },
+      {
+        title: `Subject Assigned · ${result.item.subjectName}`,
+        body: `Assigned to teach ${result.item.subjectName} in ${result.item.className}.`,
+        targetUserIds: [result.item.teacherId],
+      }
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  const deleteSubjectMatch = /^\/api\/admin\/subjects\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && deleteSubjectMatch) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const ok = store.deleteSubjectClass(decodeURIComponent(deleteSubjectMatch[1]), auth.userRecord.id);
+    if (!ok) {
+      return jsonResponse({ error: 'Subject class not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync({ kind: 'subject:removed', message: 'Subject removed from schedule' });
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/admin/analytics/year') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const yRaw = url.searchParams.get('year');
+    const y = yRaw ? parseInt(yRaw, 10) : undefined;
+    return jsonResponse(store.getYearAnalytics(y && !Number.isNaN(y) ? y : undefined), 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/leave-policy') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { annualLeaveLimit } = await readJsonBody<{ annualLeaveLimit?: number }>(req);
+    const limitNum = Number(annualLeaveLimit);
+    if (!Number.isFinite(limitNum) || limitNum < 1 || limitNum > 60) {
+      return jsonResponse({ error: 'Annual leave limit must be between 1 and 60 days.' }, 400, cors);
+    }
+    const saved = store.setAnnualLeaveLimit(limitNum, auth.userRecord.id);
+    broadcastWorkspaceSync({
+      kind: 'leave_policy:updated',
+      message: `Annual leave limit updated to ${saved} days/year`,
+    });
+    return jsonResponse({ ok: true, annualLeaveLimit: saved }, 200, cors);
+  }
+
+  const leaveStatusMatch =
+    (method === 'PATCH' && /^\/api\/admin\/leaves\/([^/]+)$/.exec(path)) ||
+    (method === 'POST' && /^\/api\/leaves\/([^/]+)\/status$/.exec(path));
+  if (leaveStatusMatch) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin', 'teacher'], cors);
+    if (roleErr) return roleErr;
+    const leaveId = decodeURIComponent(leaveStatusMatch[1]);
+    const { status } = await readJsonBody<{
+      status?: 'Pending' | 'Approved' | 'Rejected' | 'Acknowledged';
+    }>(req);
+    if (!status || !['Pending', 'Approved', 'Rejected', 'Acknowledged'].includes(status)) {
+      return jsonResponse({ error: 'Invalid status. Use Approved or Rejected.' }, 400, cors);
+    }
+    const updated = store.updateLeaveStatus(
+      leaveId,
+      status,
+      auth.userRecord.id,
+      auth.userRecord.name
+    );
+    if (!updated) {
+      return jsonResponse({ error: 'Leave request not found' }, 404, cors);
+    }
+    broadcastWorkspaceSync(
+      {
+        kind: 'leave:updated',
+        message: `${updated.studentName} leave ${status === 'Approved' ? 'Accepted (Auto-Marked Present)' : status}`,
+      },
+      {
+        title:
+          status === 'Approved'
+            ? 'Leave Accepted'
+            : status === 'Rejected'
+            ? 'Leave Declined'
+            : `Leave ${status}`,
+        body:
+          status === 'Approved'
+            ? `Your ${updated.type} leave (${updated.fromDate}) was Accepted and marked Present.`
+            : status === 'Rejected'
+            ? `Your ${updated.type} leave (${updated.fromDate}) was Declined.`
+            : `Your ${updated.type} leave (${updated.fromDate}) was marked ${status}.`,
+        targetUserIds: [updated.studentId],
+      }
+    );
+    return jsonResponse({ leaveRequest: updated }, 200, cors);
+  }
+
+  const auditAckMatch =
+    method === 'POST' &&
+    (/^\/api\/admin\/audit\/([^/]+)\/acknowledge$/.exec(path) ||
+      /^\/api\/admin\/audits\/([^/]+)\/ack$/.exec(path));
+  if (auditAckMatch) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const evt = store.acknowledgeAudit(decodeURIComponent(auditAckMatch[1]));
+    if (!evt) {
+      return jsonResponse({ error: 'Activity event not found' }, 404, cors);
+    }
+    broadcastWorkspaceSync();
+    return jsonResponse({ auditEvent: evt }, 200, cors);
+  }
+
+  const nudgeMatch = method === 'POST' && /^\/api\/admin\/nudge\/([^/]+)$/.exec(path);
+  if (nudgeMatch) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { dateKey } = await readJsonBody<{ dateKey?: string }>(req);
+    const result = store.nudgeTeacher(
+      decodeURIComponent(nudgeMatch[1]),
+      auth.userRecord.id,
+      dateKey
+    );
+    if (!result) {
+      return jsonResponse({ error: 'Class not found' }, 404, cors);
+    }
+    broadcastWorkspaceSync(
+      {
+        kind: 'reminder:sent',
+        message: `Reminder alert pushed to ${result.cls.teacherName} (${result.cls.gradeLabel})`,
+      },
+      {
+        title: result.notification.title,
+        body: result.notification.message,
+        targetUserIds: [result.cls.teacherId],
+      }
+    );
+    return jsonResponse({ ok: true, notification: result.notification }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/broadcast') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { dateKey } = await readJsonBody<{ dateKey?: string }>(req);
+    const result = store.broadcastReminder(auth.userRecord.id, dateKey);
+    const targetTeachers = Array.from(new Set(result.notifications.map((n) => n.targetUserId)));
+    broadcastWorkspaceSync(
+      {
+        kind: 'broadcast:sent',
+        message: `Admin reminder pushed to ${targetTeachers.length} pending teacher(s) at ${result.time}`,
+      },
+      targetTeachers.length > 0
+        ? {
+            title: 'Urgent Attendance Reminder',
+            body: `Admin requested immediate roll call submission for pending classes (${result.dateKey}).`,
+            targetUserIds: targetTeachers,
+          }
+        : undefined
+    );
+    return jsonResponse(
+      { broadcastSentAt: result.time, notifiedCount: result.notifications.length },
+      200,
+      cors
+    );
+  }
+
+  const watchlistNotifyMatch =
+    method === 'POST' && /^\/api\/admin\/watchlist\/([^/]+)\/notify$/.exec(path);
+  if (watchlistNotifyMatch) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const w = store.notifyGuardian(decodeURIComponent(watchlistNotifyMatch[1]));
+    if (!w) {
+      return jsonResponse({ error: 'Watchlist student not found' }, 404, cors);
+    }
+    broadcastWorkspaceSync();
+    return jsonResponse({ watchlistStudent: w }, 200, cors);
+  }
+
+  if (
+    method === 'POST' &&
+    (path === '/api/teacher/attendance/live' || path === '/api/teacher/attendance/student')
+  ) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const { classId, studentId, status, remark, leaveReason, dateKey } = await readJsonBody<{
+      classId?: string;
+      studentId?: string;
+      status?: AttendanceStatus;
+      remark?: string;
+      leaveReason?: string;
+      dateKey?: string;
+    }>(req);
+    if (!classId || !studentId || !status || !['P', 'A', 'L'].includes(status)) {
+      return jsonResponse(
+        { error: 'classId, studentId, and valid P/A/L status are required.' },
+        400,
+        cors
+      );
+    }
+    const result = store.updateLiveAttendance({
+      classId,
+      studentId,
+      status,
+      remark,
+      leaveReason,
+      dateKey,
+      actorId: auth.userRecord.id,
+      actorName: auth.userRecord.name,
+    });
+    if (!result) {
+      return jsonResponse({ error: 'Class or student not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync({
+      kind: 'attendance:live',
+      message: `${result.cls.gradeLabel} (${result.dateKey}): ${auth.userRecord.name} updated attendance`,
+    });
+    return jsonResponse({ classSection: result.cls, dateKey: result.dateKey }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/teacher/attendance/batch') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const { classId, status, dateKey } = await readJsonBody<{
+      classId?: string;
+      status?: AttendanceStatus;
+      dateKey?: string;
+    }>(req);
+    if (!classId || !status || !['P', 'A', 'L'].includes(status)) {
+      return jsonResponse({ error: 'classId and valid P/A/L status are required.' }, 400, cors);
+    }
+    const result = store.batchMarkAttendance({
+      classId,
+      status,
+      dateKey,
+      actorId: auth.userRecord.id,
+      actorName: auth.userRecord.name,
+    });
+    if (!result) {
+      return jsonResponse({ error: 'Class not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync({
+      kind: 'attendance:batch',
+      message: `${result.cls.gradeLabel} (${result.dateKey}) batch marked ${status}`,
+    });
+    return jsonResponse({ classSection: result.cls, dateKey: result.dateKey }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/teacher/attendance/submit') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const { classId, dateKey } = await readJsonBody<{ classId?: string; dateKey?: string }>(req);
+    if (!classId) {
+      return jsonResponse({ error: 'classId is required.' }, 400, cors);
+    }
+    const result = store.submitClassAttendance({
+      classId,
+      dateKey,
+      actorId: auth.userRecord.id,
+      actorName: auth.userRecord.name,
+    });
+    if (!result) {
+      return jsonResponse({ error: 'Class not found.' }, 404, cors);
+    }
+    broadcastWorkspaceSync(
+      {
+        kind: 'attendance:submitted',
+        message: `${result.cls.gradeLabel} (${result.dateKey}) attendance submitted & synced live`,
+      },
+      {
+        title: result.adminNotification.title,
+        body: result.adminNotification.message,
+        targetRole: 'admin',
+      }
+    );
+    return jsonResponse(
+      {
+        classSection: result.cls,
+        dateKey: result.dateKey,
+        notification: result.adminNotification,
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/student/leaves') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['student', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const { type, fromDate, toDate, days, reason, attachmentName } = await readJsonBody<{
+      type?: 'Sick' | 'Family' | 'Other';
+      fromDate?: string;
+      toDate?: string;
+      days?: number;
+      reason?: string;
+      attachmentName?: string;
+    }>(req);
+    if (!type || !fromDate || !toDate || !reason) {
+      return jsonResponse({ error: 'Leave type, dates, and reason are required.' }, 400, cors);
+    }
+    const result = store.submitStudentLeave(auth.userRecord, {
+      type,
+      fromDate,
+      toDate,
+      days,
+      reason,
+      attachmentName,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    const notifyIds = result.inchargeTeacherId ? [result.inchargeTeacherId] : [];
+    broadcastWorkspaceSync(
+      {
+        kind: 'leave:submitted',
+        message: `New leave request from ${auth.userRecord.name} (${auth.userRecord.id})`,
+      },
+      {
+        title: `Leave Request · ${auth.userRecord.name}`,
+        body: `${auth.userRecord.name} (${auth.userRecord.className}) applied for ${type} leave (${result.leaveRequest.days}d).`,
+        targetRole: 'admin',
+        targetUserIds: notifyIds,
+      }
+    );
+    return jsonResponse({ leaveRequest: result.leaveRequest, quota: result.quota }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/notifications/read') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    store.markNotificationsRead(auth.userRecord.id, auth.userRecord.role === 'admin');
+    broadcastWorkspaceSync();
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  const singleNotifReadMatch =
+    method === 'POST' && /^\/api\/notifications\/([^/]+)\/read$/.exec(path);
+  if (singleNotifReadMatch) {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const updated = store.markSingleNotificationRead(
+      auth.userRecord.id,
+      auth.userRecord.role === 'admin',
+      decodeURIComponent(singleNotifReadMatch[1])
+    );
+    if (!updated) {
+      return jsonResponse({ error: 'Notification not found' }, 404, cors);
+    }
+    broadcastWorkspaceSync();
+    return jsonResponse({ ok: true, notification: updated }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/device/register') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const { deviceId } = await readJsonBody<{ deviceId?: string }>(req);
+    if (!deviceId || typeof deviceId !== 'string' || !deviceId.trim()) {
+      return jsonResponse({ error: 'deviceId is required.' }, 400, cors);
+    }
+    store.registerDeviceUser(deviceId, auth.userRecord.id);
+    return jsonResponse({ ok: true, activeUserId: auth.userRecord.id }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/device/unregister') {
+    const { deviceId } = await readJsonBody<{ deviceId?: string }>(req);
+    if (deviceId && typeof deviceId === 'string') {
+      store.clearDeviceBinding(deviceId);
+    }
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/device/notifications') {
+    const deviceId = String(url.searchParams.get('deviceId') || '').trim();
+    const userId = String(url.searchParams.get('userId') || '').trim();
+    if (!deviceId || !userId) {
+      return jsonResponse({ error: 'deviceId and userId are required.' }, 400, cors);
+    }
+    return jsonResponse(store.getDeviceNotifications(deviceId, userId), 200, cors);
+  }
+
+  return null;
+}

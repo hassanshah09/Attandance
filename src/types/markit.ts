@@ -33,9 +33,11 @@ export interface UserProfile {
   id: string;
   role: UserRole;
   name: string;
+  nickname?: string;
+  bio?: string;
+  subjectDetails?: string;
   title: string;
   subtitle: string;
-  avatarUrl?: string;
   initials: string;
   className?: string;
   sectionCode?: string;
@@ -47,14 +49,121 @@ export interface ProvisionedUser {
   id: string;
   role: UserRole;
   name: string;
+  nickname?: string;
+  bio?: string;
+  subjectDetails?: string;
   className: string;
   sectionCode: string;
   subject?: string;
   guardianName?: string;
   guardianContact?: string;
   hasPassword: boolean;
+  isActive?: boolean;
+  assignedPassword?: string;
   previousIds?: string[];
   promotedAt?: string;
+}
+
+export interface SubjectClass {
+  id: string;
+  className: string; // e.g. 'Nursery', 'Class 1'
+  sectionCode: string; // 'NUR', 'C1'
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
+  teacherInitials: string;
+  teacherBio?: string;
+  teacherSubjectDetails?: string;
+  schedule: string;
+  room: string;
+  enrolledCount: number;
+}
+
+export interface ClassInchargeAssignment {
+  gradeCode: string;
+  gradeName: string;
+  teacherId: string;
+  teacherName: string;
+  teacherInitials: string;
+  totalStudents: number;
+}
+
+export interface LockedModuleItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  audience: 'all' | 'admin' | 'teacher' | 'student';
+  description: string;
+}
+
+export const LOCKED_MODULES: LockedModuleItem[] = [
+  {
+    id: 'courses',
+    title: 'Courses & Syllabus',
+    subtitle: 'Term syllabus, chapter plan & study units',
+    audience: 'all',
+    description:
+      'Structured subject syllabus tracking, chapter outlines, and learning schedules will unlock in the upcoming release.',
+  },
+  {
+    id: 'content-upload',
+    title: 'Course Content & Notes',
+    subtitle: 'Teacher notes, worksheets & PDF uploads',
+    audience: 'all',
+    description:
+      'Teachers will be able to upload class notes, handouts, and study files for students to read inside the portal.',
+  },
+  {
+    id: 'fees',
+    title: 'Fee & Challan Module',
+    subtitle: 'Monthly fee vouchers, receipts & dues status',
+    audience: 'all',
+    description:
+      'Fee voucher generation, payment receipts, and dues reminders are locked for an upcoming update.',
+  },
+  {
+    id: 'exams',
+    title: 'Exams & Report Cards',
+    subtitle: 'Test marks, grade sheets & term results',
+    audience: 'all',
+    description:
+      'Exam date sheets, mark entry, and printable term report cards are scheduled for the next milestone.',
+  },
+  {
+    id: 'homework',
+    title: 'Daily Diary & Homework',
+    subtitle: 'Class tasks & parent homework notices',
+    audience: 'all',
+    description:
+      'Daily homework diary entries shared with students and parents will be added soon.',
+  },
+  {
+    id: 'timetable',
+    title: 'Full Campus Timetable',
+    subtitle: 'Weekly period slots & room schedules',
+    audience: 'all',
+    description:
+      'Complete weekly bell schedule and teacher substitution management are coming soon.',
+  },
+];
+
+export const DEFAULT_RELATIVE_PASSWORD = 'academy123';
+
+export type PasswordResetSource = 'login_side' | 'inner_side';
+
+export interface PasswordResetRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  className: string;
+  source: PasswordResetSource;
+  reason?: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  requestedAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  issuedPassword?: string;
 }
 
 export interface UserNotification {
@@ -62,7 +171,7 @@ export interface UserNotification {
   targetUserId: string;
   title: string;
   message: string;
-  type: 'promotion' | 'attendance' | 'leave' | 'system';
+  type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset';
   createdAt: string;
   read: boolean;
 }
@@ -72,9 +181,9 @@ export interface StudentRosterItem {
   roll: string;
   rollCode: string;
   name: string;
+  nickname?: string;
   guardianName: string;
   initials: string;
-  avatarUrl?: string;
   status: AttendanceStatus;
   remark?: string;
   leaveReason?: string;
@@ -129,7 +238,7 @@ export interface StudentRecentDay {
   dateLabel: string;
   teacher: string;
   period: string;
-  status: 'Present' | 'Absent' | 'Late';
+  status: 'Present' | 'Absent' | 'Leave' | 'Late';
   note?: string;
 }
 
@@ -141,6 +250,20 @@ export interface StudentSubjectStat {
   percentage: number;
   room: string;
   schedule: string;
+}
+
+export const DEFAULT_ANNUAL_LEAVE_LIMIT = 12;
+
+export type LeaveRequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Acknowledged';
+
+export interface UserLeaveQuota {
+  year: number;
+  limit: number;
+  usedDays: number;
+  remainingDays: number;
+  approvedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
 }
 
 export interface StudentLeaveRequest {
@@ -155,7 +278,68 @@ export interface StudentLeaveRequest {
   reason: string;
   attachmentName?: string;
   submittedAt: string;
-  status: 'Pending' | 'Approved' | 'Acknowledged';
+  status: LeaveRequestStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  autoMarkedPresent?: boolean;
+  annualUsedAfter?: number;
+  annualLimit?: number;
+}
+
+export interface MonthlyCatalogPoint {
+  monthKey: string;
+  label: string;
+  present: number;
+  absent: number;
+  leave: number;
+  rate: number;
+}
+
+export interface StudentYearSummary {
+  studentId: string;
+  studentName: string;
+  nickname?: string;
+  className: string;
+  classInchargeName: string;
+  presentDays: number;
+  absentDays: number;
+  leaveDays: number;
+  totalMarkedDays: number;
+  attendanceRate: number;
+  leaveRequestsSent: number;
+  leaveApproved: number;
+  leaveRejected: number;
+  leavePending: number;
+  leaveDaysUsed: number;
+  annualLeaveLimit: number;
+  remainingLeaves: number;
+  monthlyCatalog: MonthlyCatalogPoint[];
+  recentDays: StudentRecentDay[];
+}
+
+export interface ClassYearSummary {
+  gradeCode: string;
+  gradeName: string;
+  classInchargeName: string;
+  totalStudents: number;
+  presentMarks: number;
+  absentMarks: number;
+  leaveMarks: number;
+  totalMarks: number;
+  attendanceRate: number;
+}
+
+export interface YearAnalyticsPayload {
+  year: number;
+  availableYears: number[];
+  annualLeaveLimit: number;
+  overallPresent: number;
+  overallAbsent: number;
+  overallLeave: number;
+  overallRate: number;
+  monthlyCatalog: MonthlyCatalogPoint[];
+  byClass: ClassYearSummary[];
+  students: StudentYearSummary[];
 }
 
 export interface TeacherAllocation {
@@ -215,8 +399,5 @@ export const LEAVE_ISSUE_REASONS = [
 ] as const;
 
 export const ASSETS = {
-  logo: '/src/assets/images/markit_crest_logo_1796020773143.jpg',
-  studentAvatar: '/src/assets/images/avatar_student_fatima_1796020772940.jpg',
-  teacherAvatar: '/src/assets/images/avatar_teacher_imran_1796020774229.jpg',
-  principalAvatar: '/src/assets/images/avatar_principal_tariq_1796020775535.jpg',
+  logo: '/src/assets/images/markit_lms_logo_1796031893665.jpg',
 };

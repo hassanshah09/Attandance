@@ -12,6 +12,35 @@ export async function registerNotificationServiceWorker(): Promise<ServiceWorker
   }
 }
 
+export async function syncDeviceUserToServiceWorker(
+  deviceId: string,
+  userId: string,
+  apiBaseUrl = ''
+) {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = swRegistration || (await navigator.serviceWorker.ready);
+    reg?.active?.postMessage({
+      type: 'SET_ACTIVE_DEVICE_USER',
+      deviceId,
+      userId,
+      apiBaseUrl,
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearDeviceUserInServiceWorker() {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = swRegistration || (await navigator.serviceWorker.ready);
+    reg?.active?.postMessage({ type: 'CLEAR_DEVICE_USER' });
+  } catch {
+    // ignore
+  }
+}
+
 export function getNotificationPermissionState(): NotificationPermission | 'unsupported' {
   if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
   return Notification.permission;
@@ -60,14 +89,14 @@ export async function triggerDeviceNotification(title: string, body: string, tag
 
   try {
     if (!swRegistration && 'serviceWorker' in navigator) {
-      swRegistration = await navigator.serviceWorker.getRegistration() || null;
+      swRegistration = (await navigator.serviceWorker.getRegistration()) || null;
     }
     if (swRegistration && typeof swRegistration.showNotification === 'function') {
       await swRegistration.showNotification(title, {
         body,
         tag: tag || `markit-${Date.now()}`,
-        icon: '/src/assets/images/markit_crest_logo_1796020773143.jpg',
-        badge: '/src/assets/images/markit_crest_logo_1796020773143.jpg',
+        icon: '/assets/markit-logo.jpg',
+        badge: '/assets/markit-logo.jpg',
         vibrate: [150, 80, 150],
       } as NotificationOptions);
       return;
@@ -75,7 +104,7 @@ export async function triggerDeviceNotification(title: string, body: string, tag
     new Notification(title, {
       body,
       tag: tag || `markit-${Date.now()}`,
-      icon: '/src/assets/images/markit_crest_logo_1796020773143.jpg',
+      icon: '/assets/markit-logo.jpg',
     });
   } catch {
     // fallback silently when restricted in embedded iframe

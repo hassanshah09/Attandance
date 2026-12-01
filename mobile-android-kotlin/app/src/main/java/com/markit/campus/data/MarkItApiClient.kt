@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 sealed class WsEvent {
@@ -45,6 +46,13 @@ class MarkItApiClient(
         return b
     }
 
+    private fun extractError(text: String, fallback: String): String {
+        return runCatching {
+            val obj = gson.fromJson(text, JsonObject::class.java)
+            obj.get("error")?.asString ?: fallback
+        }.getOrDefault(fallback)
+    }
+
     suspend fun checkAuthStatus(): Boolean = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$baseUrl/api/auth/status").get().build()
         client.newCall(req).execute().use { resp ->
@@ -53,60 +61,261 @@ class MarkItApiClient(
         }
     }
 
-    suspend fun login(userId: String, password: String): Result<Pair<String, UserProfile>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val payload = mapOf("userId" to userId, "password" to password)
-                val body = gson.toJson(payload).toRequestBody(jsonMedia)
-                val req = Request.Builder().url("$baseUrl/api/auth/login").post(body).build()
-                client.newCall(req).execute().use { resp ->
-                    val text = resp.body?.string() ?: "{}"
-                    val obj = gson.fromJson(text, JsonObject::class.java)
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException(obj.get("error")?.asString ?: "Invalid ID or password")
-                    }
-                    val token = obj.get("token").asString
-                    val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
-                    authToken = token
-                    token to user
-                }
-            }
-        }
-
-    suspend fun setupAdmin(adminId: String, name: String, password: String): Result<Pair<String, UserProfile>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val payload = mapOf("adminId" to adminId, "name" to name, "password" to password)
-                val body = gson.toJson(payload).toRequestBody(jsonMedia)
-                val req = Request.Builder().url("$baseUrl/api/auth/setup-admin").post(body).build()
-                client.newCall(req).execute().use { resp ->
-                    val text = resp.body?.string() ?: "{}"
-                    val obj = gson.fromJson(text, JsonObject::class.java)
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException(obj.get("error")?.asString ?: "Admin setup failed")
-                    }
-                    val token = obj.get("token").asString
-                    val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
-                    authToken = token
-                    token to user
-                }
-            }
-        }
-
-    suspend fun fetchWorkspace(dateKey: String): Result<WorkspacePayload> = withContext(Dispatchers.IO) {
+    suspend fun login(
+        userId: String,
+        password: String,
+        deviceId: String? = null
+    ): Result<Pair<String, UserProfile>> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = authedBuilder("/api/workspace?dateKey=$dateKey").get().build()
+            val payload = mutableMapOf("userId" to userId, "password" to password)
+            if (!deviceId.isNullOrBlank()) payload["deviceId"] = deviceId
+            val body = gson.toJson(payload).toRequestBody(jsonMedia)
+            val req = Request.Builder().url("$baseUrl/api/auth/login").post(body).build()
             client.newCall(req).execute().use { resp ->
                 val text = resp.body?.string() ?: "{}"
-                val root = gson.fromJson(text, JsonObject::class.java)
+                val obj = gson.fromJson(text, JsonObject::class.java)
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException(root.get("error")?.asString ?: "Failed to load workspace")
+                    throw IllegalStateException(obj.get("error")?.asString ?: "Invalid ID or password")
                 }
-                val userObj = root.getAsJsonObject("user")
-                val wsObj = root.getAsJsonObject("workspace") ?: root
-                val basePayload = gson.fromJson(wsObj, WorkspacePayload::class.java)
-                val resolvedUser = if (userObj != null) gson.fromJson(userObj, UserProfile::class.java) else basePayload.user
-                basePayload.copy(user = resolvedUser)
+                val token = obj.get("token").asString
+                val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
+                authToken = token
+                token to user
+            }
+        }
+    }
+
+    suspend fun setupAdmin(
+        adminId: String,
+        name: String,
+        password: String,
+        deviceId: String? = null
+    ): Result<Pair<String, UserProfile>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf(
+                "adminId" to adminId,
+                "name" to name,
+                "password" to password
+            )
+            if (!deviceId.isNullOrBlank()) payload["deviceId"] = deviceId
+            val body = gson.toJson(payload).toRequestBody(jsonMedia)
+            val req = Request.Builder().url("$baseUrl/api/auth/setup-admin").post(body).build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(obj.get("error")?.asString ?: "Admin setup failed")
+                }
+                val token = obj.get("token").asString
+                val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
+                authToken = token
+                token to user
+            }
+        }
+    }
+
+    suspend fun logout(deviceId: String? = null) = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = if (deviceId.isNullOrBlank()) emptyMap() else mapOf("deviceId" to deviceId)
+            val req = authedBuilder("/api/auth/logout")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().close()
+        }
+    }
+
+    suspend fun registerDevice(deviceId: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/device/register")
+                .post(gson.toJson(mapOf("deviceId" to deviceId)).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().close()
+        }
+    }
+
+    suspend fun unregisterDevice(deviceId: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/api/device/unregister")
+                .post(gson.toJson(mapOf("deviceId" to deviceId)).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().close()
+        }
+    }
+
+    suspend fun fetchWorkspace(dateKey: String, year: Int? = null): Result<WorkspacePayload> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val yearPart = if (year != null) "&year=$year" else ""
+                val req = authedBuilder("/api/workspace?dateKey=$dateKey$yearPart").get().build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    val root = gson.fromJson(text, JsonObject::class.java)
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(root.get("error")?.asString ?: "Failed to load workspace")
+                    }
+                    val userObj = root.getAsJsonObject("user")
+                    val wsObj = root.getAsJsonObject("workspace") ?: root
+                    val basePayload = gson.fromJson(wsObj, WorkspacePayload::class.java)
+                    val resolvedUser =
+                        if (userObj != null) gson.fromJson(userObj, UserProfile::class.java)
+                        else basePayload.user
+                    basePayload.copy(user = resolvedUser)
+                }
+            }
+        }
+
+    suspend fun updateProfile(
+        name: String? = null,
+        nickname: String? = null,
+        bio: String? = null,
+        subjectDetails: String? = null,
+        newPassword: String? = null
+    ): Result<UserProfile> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, String>()
+            if (name != null) payload["name"] = name
+            if (nickname != null) payload["nickname"] = nickname
+            if (bio != null) payload["bio"] = bio
+            if (subjectDetails != null) payload["subjectDetails"] = subjectDetails
+            if (!newPassword.isNullOrBlank()) payload["newPassword"] = newPassword
+            val req = authedBuilder("/api/auth/update-profile")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Profile update failed"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                gson.fromJson(obj.get("user"), UserProfile::class.java)
+            }
+        }
+    }
+
+    suspend fun submitForgotPassword(
+        userId: String,
+        source: String,
+        reason: String? = null
+    ): Result<PasswordResetRequest> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf("userId" to userId, "source" to source)
+            if (!reason.isNullOrBlank()) payload["reason"] = reason
+            val req = Request.Builder()
+                .url("$baseUrl/api/auth/forgot-password")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Request failed"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                gson.fromJson(obj.get("request"), PasswordResetRequest::class.java)
+            }
+        }
+    }
+
+    suspend fun checkForgotStatus(userId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(userId, "UTF-8")
+            val req = Request.Builder().url("$baseUrl/api/auth/forgot-status?userId=$enc").get().build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                if (obj.get("found")?.asBoolean != true) {
+                    "No password reset request found for $userId."
+                } else {
+                    val status = obj.get("status")?.asString ?: "Pending"
+                    val hint = obj.get("hint")?.asString ?: ""
+                    "$status — $hint"
+                }
+            }
+        }
+    }
+
+    suspend fun resolvePasswordReset(
+        requestId: String,
+        action: String,
+        newPassword: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf("action" to action)
+            if (!newPassword.isNullOrBlank()) payload["newPassword"] = newPassword
+            val req = authedBuilder("/api/admin/password-resets/$requestId/resolve")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Resolve failed"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                val pwd = obj.get("issuedPassword")?.asString
+                if (action == "approve" && !pwd.isNullOrBlank()) {
+                    "Approved! New password: $pwd"
+                } else {
+                    "Password reset request $action"
+                }
+            }
+        }
+    }
+
+    suspend fun assignClassIncharge(gradeCode: String, teacherId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mapOf("gradeCode" to gradeCode, "teacherId" to teacherId)
+                val req = authedBuilder("/api/admin/incharge")
+                    .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not save class teacher"))
+                }
+            }
+        }
+
+    suspend fun createSubjectClass(
+        className: String,
+        subjectName: String,
+        teacherId: String,
+        schedule: String? = null,
+        room: String? = null
+    ): Result<SubjectClass> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf(
+                "className" to className,
+                "subjectName" to subjectName,
+                "teacherId" to teacherId
+            )
+            if (!schedule.isNullOrBlank()) payload["schedule"] = schedule
+            if (!room.isNullOrBlank()) payload["room"] = room
+            val req = authedBuilder("/api/admin/subjects")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not add subject"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                gson.fromJson(obj.get("item"), SubjectClass::class.java)
+            }
+        }
+    }
+
+    suspend fun deleteSubjectClass(subjectId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/admin/subjects/$subjectId").delete().build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not remove subject"))
+            }
+        }
+    }
+
+    suspend fun setAnnualLeaveLimit(limit: Int): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/admin/leave-policy")
+                .post(gson.toJson(mapOf("annualLeaveLimit" to limit)).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not update leave limit"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                obj.get("annualLeaveLimit")?.asInt ?: limit
             }
         }
     }
@@ -118,28 +327,36 @@ class MarkItApiClient(
         dateKey: String,
         remark: String? = null,
         leaveReason: String? = null
-    ) = withContext(Dispatchers.IO) {
-        val payload = mapOf(
-            "classId" to classId,
-            "studentId" to studentId,
-            "status" to status.name,
-            "dateKey" to dateKey,
-            "remark" to remark,
-            "leaveReason" to leaveReason
-        )
-        val req = authedBuilder("/api/teacher/attendance/student")
-            .post(gson.toJson(payload).toRequestBody(jsonMedia))
-            .build()
-        client.newCall(req).execute().close()
-    }
-
-    suspend fun batchMarkClass(classId: String, status: AttendanceStatus, dateKey: String) =
-        withContext(Dispatchers.IO) {
-            val payload = mapOf("classId" to classId, "status" to status.name, "dateKey" to dateKey)
-            val req = authedBuilder("/api/teacher/attendance/batch")
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mapOf(
+                "classId" to classId,
+                "studentId" to studentId,
+                "status" to status.name,
+                "dateKey" to dateKey,
+                "remark" to remark,
+                "leaveReason" to leaveReason
+            )
+            val req = authedBuilder("/api/teacher/attendance/student")
                 .post(gson.toJson(payload).toRequestBody(jsonMedia))
                 .build()
-            client.newCall(req).execute().close()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Mark failed (${resp.code})")
+            }
+        }
+    }
+
+    suspend fun batchMarkClass(classId: String, status: AttendanceStatus, dateKey: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mapOf("classId" to classId, "status" to status.name, "dateKey" to dateKey)
+                val req = authedBuilder("/api/teacher/attendance/batch")
+                    .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("Batch mark failed (${resp.code})")
+                }
+            }
         }
 
     suspend fun submitClassAttendance(classId: String, dateKey: String): Result<Unit> =
@@ -314,16 +531,24 @@ class MarkItApiClient(
                 .post(gson.toJson(payload).toRequestBody(jsonMedia))
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Leave submit failed")
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(extractError(text, "Could not send leave request"))
+                }
             }
         }
     }
 
-    suspend fun updateLeaveStatus(id: String, status: String) = withContext(Dispatchers.IO) {
-        val req = authedBuilder("/api/leaves/$id/status")
-            .post(gson.toJson(mapOf("status" to status)).toRequestBody(jsonMedia))
-            .build()
-        client.newCall(req).execute().close()
+    suspend fun updateLeaveStatus(id: String, status: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/leaves/$id/status")
+                .post(gson.toJson(mapOf("status" to status)).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Failed to update leave"))
+            }
+        }
     }
 
     suspend fun acknowledgeAudit(id: String) = withContext(Dispatchers.IO) {
@@ -340,13 +565,21 @@ class MarkItApiClient(
         client.newCall(req).execute().close()
     }
 
+    suspend fun markSingleNotificationRead(notificationId: String) = withContext(Dispatchers.IO) {
+        val req = authedBuilder("/api/notifications/$notificationId/read")
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().close()
+    }
+
     suspend fun changeOwnPassword(newPassword: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val req = authedBuilder("/api/auth/change-password")
                 .post(gson.toJson(mapOf("newPassword" to newPassword)).toRequestBody(jsonMedia))
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Password update failed")
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Password update failed"))
             }
         }
     }
@@ -366,8 +599,11 @@ class MarkItApiClient(
                 runCatching {
                     val obj = gson.fromJson(text, JsonObject::class.java)
                     if (obj.get("type")?.asString == "workspace:sync") {
-                        val kind = obj.get("kind")?.asString ?: ""
-                        val message = obj.get("message")?.asString ?: ""
+                        val evtObj = if (obj.has("event") && obj.get("event").isJsonObject) {
+                            obj.getAsJsonObject("event")
+                        } else null
+                        val kind = evtObj?.get("kind")?.asString ?: obj.get("kind")?.asString ?: ""
+                        val message = evtObj?.get("message")?.asString ?: obj.get("message")?.asString ?: ""
                         val dKey = obj.get("dateKey")?.asString
                         val alertElem = obj.get("pushAlert")
                         val alert = if (alertElem != null && !alertElem.isJsonNull) {

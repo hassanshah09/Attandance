@@ -1,9 +1,10 @@
 package com.markit.campus.ui.screens
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -11,16 +12,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.markit.campus.model.todayDateKey
+import com.markit.campus.ui.components.AttendanceWheelChart
+import com.markit.campus.ui.components.LockedModulesGrid
+import com.markit.campus.ui.components.MonthlyCatalogBarChart
+import com.markit.campus.ui.components.ProfileEditorTab
 import com.markit.campus.ui.theme.*
 import com.markit.campus.viewmodel.MarkItUiState
 import com.markit.campus.viewmodel.MarkItViewModel
-import java.util.Locale
 
 @Composable
 fun StudentPortalScreen(
@@ -49,21 +51,35 @@ fun StudentPortalScreen(
                         selected = selectedTab == 0,
                         onClick = { onTabChange(0) },
                         icon = { Icon(Icons.Rounded.Home, contentDescription = "Home") },
-                        label = { Text("Home") },
+                        label = { Text("Home", maxLines = 1) },
                         colors = navColors
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { onTabChange(1) },
-                        icon = { Icon(Icons.Rounded.EventNote, contentDescription = "Leave") },
-                        label = { Text("Leave") },
+                        icon = { Icon(Icons.Rounded.MenuBook, contentDescription = "Subjects") },
+                        label = { Text("Subjects", maxLines = 1) },
                         colors = navColors
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { onTabChange(2) },
+                        icon = { Icon(Icons.Rounded.EventNote, contentDescription = "Leave") },
+                        label = { Text("Leave", maxLines = 1) },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { onTabChange(3) },
+                        icon = { Icon(Icons.Rounded.Lock, contentDescription = "More") },
+                        label = { Text("More", maxLines = 1) },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { onTabChange(4) },
                         icon = { Icon(Icons.Rounded.Person, contentDescription = "Profile") },
-                        label = { Text("Profile") },
+                        label = { Text("Profile", maxLines = 1) },
                         colors = navColors
                     )
                 }
@@ -73,8 +89,14 @@ fun StudentPortalScreen(
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (selectedTab) {
                 0 -> StudentDashboardTab(ui)
-                1 -> StudentLeaveTab(ui, vm)
-                2 -> StudentProfileTab(ui, vm)
+                1 -> StudentSubjectsTab(ui)
+                2 -> StudentLeaveTab(ui, vm)
+                3 -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
+                    item { LockedModulesGrid(onOpenModule = { vm.openLockedModule(it) }) }
+                }
+                else -> LazyColumn(contentPadding = PaddingValues(0.dp)) {
+                    item { ProfileEditorTab(ui, vm) }
+                }
             }
         }
     }
@@ -82,14 +104,15 @@ fun StudentPortalScreen(
 
 @Composable
 private fun StudentDashboardTab(ui: MarkItUiState) {
-    val present = ui.studentRecentDays.count { it.status == "Present" }
-    val absent = ui.studentRecentDays.count { it.status == "Absent" }
-    val leave = ui.studentRecentDays.count { it.status == "Late" }
+    val summary = ui.studentYearSummary
+    val quota = ui.studentLeaveQuota
+    val present = summary?.presentDays ?: ui.studentRecentDays.count { it.status == "Present" }
+    val absent = summary?.absentDays ?: ui.studentRecentDays.count { it.status == "Absent" }
+    val leave = summary?.leaveDays ?: ui.studentRecentDays.count { it.status == "Leave" || it.status == "Late" }
     val total = present + absent + leave
-    val rate = if (total > 0) (present * 100.0 / total) else 100.0
+    val rate = summary?.attendanceRate ?: if (total > 0) (present * 100.0 / total) else 100.0
     val shortage = total > 0 && rate < 75.0
-    val ringColor = if (shortage) CrimsonAlert else MaterialTheme.colorScheme.primary
-    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+    val greetingName = ui.currentUser.nickname?.takeIf { it.isNotBlank() } ?: ui.currentUser.name
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -98,52 +121,43 @@ private fun StudentDashboardTab(ui: MarkItUiState) {
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = CardDefaults.outlinedCardBorder()
             ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Hello, ${ui.currentUser.name}", style = MaterialTheme.typography.titleLarge)
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "${ui.currentUser.className ?: ""} · ${ui.currentUser.id}",
+                        "Hello, $greetingName",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "${ui.currentUser.className ?: ""} · ID: ${ui.currentUser.id} · Class Teacher: ${summary?.classInchargeName ?: "Assigned"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Box(modifier = Modifier.size(84.dp), contentAlignment = Alignment.Center) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val stroke = Stroke(width = 14f, cap = StrokeCap.Round)
-                                drawArc(
-                                    color = trackColor,
-                                    startAngle = -90f,
-                                    sweepAngle = 360f,
-                                    useCenter = false,
-                                    style = stroke
-                                )
-                                drawArc(
-                                    color = ringColor,
-                                    startAngle = -90f,
-                                    sweepAngle = ((rate / 100.0).toFloat().coerceIn(0f, 1f)) * 360f,
-                                    useCenter = false,
-                                    style = stroke
-                                )
-                            }
+                    if (quota != null) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
-                                text = if (total > 0) String.format(Locale.US, "%.0f%%", rate) else "—",
-                                fontWeight = FontWeight.Bold
+                                "Yearly Leave Allowance (${quota.year})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "${quota.usedDays} / ${quota.limit} days used (${quota.remainingDays} left)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (quota.remainingDays == 0) CrimsonAlert else NavyPrimary
                             )
                         }
-                        Column {
-                            Text(
-                                text = if (total > 0) String.format(Locale.US, "%.1f%% Overall", rate)
-                                else "No Sessions Marked Yet",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = ringColor
-                            )
-                            Text(
-                                "Present: $present · Absent: $absent · Leave: $leave",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
+                        LinearProgressIndicator(
+                            progress = {
+                                (quota.usedDays.toFloat() / quota.limit.coerceAtLeast(1).toFloat())
+                                    .coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
+                            color = if (quota.remainingDays == 0) CrimsonAlert else NavyPrimary
+                        )
                     }
                 }
             }
@@ -156,7 +170,7 @@ private fun StudentDashboardTab(ui: MarkItUiState) {
                     colors = CardDefaults.cardColors(containerColor = CrimsonSoft)
                 ) {
                     Text(
-                        "Shortage Alert: Below 75% threshold. Guardian & Admin notified.",
+                        "Low Attendance Notice: Your attendance is below 75%. Please check with your Class Teacher.",
                         color = CrimsonAlert,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(14.dp)
@@ -165,47 +179,44 @@ private fun StudentDashboardTab(ui: MarkItUiState) {
             }
         }
 
-        if (ui.studentSubjects.isNotEmpty()) {
-            item { Text("Subject-Wise Standing", style = MaterialTheme.typography.titleMedium) }
-            items(ui.studentSubjects, key = { it.subject }) { subj ->
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = CardDefaults.outlinedCardBorder()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(subj.subject, fontWeight = FontWeight.Bold)
-                            Text(
-                                String.format(Locale.US, "%.1f%% (%d/%d)", subj.percentage, subj.attended, subj.total),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { (subj.percentage / 100.0).toFloat().coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(6.dp)
-                        )
-                    }
-                }
-            }
+        item {
+            AttendanceWheelChart(
+                title = "Your Attendance Wheel (${summary?.annualLeaveLimit?.let { ui.selectedYear } ?: ui.selectedYear})",
+                subtitle = "Day-wise Present, Absent, and Leave share for this year",
+                present = present,
+                absent = absent,
+                leave = leave
+            )
         }
 
-        item { Text("Recent Sessions", style = MaterialTheme.typography.titleMedium) }
-        if (ui.studentRecentDays.isEmpty()) {
+        item {
+            MonthlyCatalogBarChart(
+                title = "Monthly Attendance Catalog",
+                subtitle = "Your month-by-month attendance percentage (Jan – Dec)",
+                points = summary?.monthlyCatalog ?: emptyList()
+            )
+        }
+
+        item {
+            Text(
+                "Daily Attendance History",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        val recentList = summary?.recentDays ?: ui.studentRecentDays
+        if (recentList.isEmpty()) {
             item {
                 Card(shape = RoundedCornerShape(14.dp)) {
                     Text(
-                        "Attendance sessions appear here once your class teacher submits roll call.",
+                        "Daily attendance records will appear here once your Class Teacher marks roll call.",
                         modifier = Modifier.padding(14.dp),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
         } else {
-            items(ui.studentRecentDays, key = { it.id }) { day ->
+            items(recentList, key = { it.id }) { day ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -216,11 +227,124 @@ private fun StudentDashboardTab(ui: MarkItUiState) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text("${day.subject} (${day.dateLabel})", fontWeight = FontWeight.Bold)
-                            Text("${day.teacher} · ${day.period}", style = MaterialTheme.typography.bodySmall)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${day.dateLabel} · ${day.subject}", fontWeight = FontWeight.Bold)
+                            Text(day.teacher, style = MaterialTheme.typography.bodySmall)
+                            if (!day.note.isNullOrBlank()) {
+                                Text(
+                                    day.note,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (day.note.contains("Approved", ignoreCase = true))
+                                        EmeraldSuccess else AmberWarning
+                                )
+                            }
                         }
-                        AssistChip(onClick = {}, label = { Text(day.status) })
+                        val statusColor = when (day.status) {
+                            "Present" -> EmeraldSuccess
+                            "Absent" -> CrimsonAlert
+                            else -> AmberWarning
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = statusColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = day.status,
+                                color = statusColor,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudentSubjectsTab(ui: MarkItUiState) {
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Column {
+                Text(
+                    "My Class Subjects (${ui.currentUser.className ?: ""})",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Subjects arranged by Admin for your class along with each teacher's profile. Attendance is strictly day-wise by your Class Teacher.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (ui.subjectClasses.isEmpty()) {
+            item {
+                Card(shape = RoundedCornerShape(14.dp)) {
+                    Text(
+                        "No subjects added for your class yet. Ask Admin to add class subjects.",
+                        modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        } else {
+            items(ui.subjectClasses, key = { it.id }) { sub ->
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = CardDefaults.outlinedCardBorder()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(sub.subjectName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            AssistChip(onClick = {}, label = { Text("${sub.enrolledCount} Students") })
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(NavyPrimary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    sub.teacherInitials,
+                                    color = GoldAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            Column {
+                                Text(sub.teacherName, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    sub.teacherSubjectDetails ?: sub.subjectName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (!sub.teacherBio.isNullOrBlank()) {
+                            Text(
+                                sub.teacherBio,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            "${sub.schedule} · ${sub.room}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
@@ -235,6 +359,8 @@ private fun StudentLeaveTab(ui: MarkItUiState, vm: MarkItViewModel) {
     var toDate by remember { mutableStateOf(todayDateKey()) }
     var reason by remember { mutableStateOf("") }
 
+    val quota = ui.studentLeaveQuota
+    val limitReached = quota != null && quota.remainingDays <= 0
     val myLeaves = ui.leaveRequests.filter { it.studentId.equals(ui.currentUser.id, ignoreCase = true) }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -245,7 +371,21 @@ private fun StudentLeaveTab(ui: MarkItUiState, vm: MarkItViewModel) {
                 border = CardDefaults.outlinedCardBorder()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Apply for Leave", style = MaterialTheme.typography.titleLarge)
+                    Text("Send Leave Application", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (quota != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (limitReached) CrimsonSoft else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "Yearly Leave Allowance: ${quota.usedDays} / ${quota.limit} days used (${quota.remainingDays} days remaining). If Accepted, your attendance is automatically marked Present!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (limitReached) CrimsonAlert else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Sick", "Family", "Other").forEach { type ->
                             FilterChip(
@@ -277,11 +417,12 @@ private fun StudentLeaveTab(ui: MarkItUiState, vm: MarkItViewModel) {
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
+                        enabled = !limitReached,
                         onClick = {
                             vm.submitLeaveRequest(
                                 type = leaveType,
-                                fromDate = fromDate,
-                                toDate = toDate,
+                                fromDate = fromDate.trim(),
+                                toDate = toDate.trim(),
                                 days = 1,
                                 reason = reason.ifBlank { "Leave requested by student" }
                             )
@@ -289,130 +430,56 @@ private fun StudentLeaveTab(ui: MarkItUiState, vm: MarkItViewModel) {
                         },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(12.dp)
-                    ) { Text("Submit Leave Request") }
+                    ) {
+                        Text(if (limitReached) "Yearly Leave Limit Reached" else "Send Leave Request")
+                    }
                 }
             }
         }
 
-        item { Text("Submitted History", style = MaterialTheme.typography.titleMedium) }
+        item { Text("Your Leave Requests", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
         items(myLeaves, key = { it.id }) { req ->
+            val pillColor = when (req.status) {
+                "Approved" -> EmeraldSuccess
+                "Rejected" -> CrimsonAlert
+                else -> AmberWarning
+            }
             Card(
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = CardDefaults.outlinedCardBorder()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("${req.type} Leave · ${req.fromDate}", fontWeight = FontWeight.Bold)
-                        Text(req.reason, style = MaterialTheme.typography.bodySmall)
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("${req.type} Leave · ${req.fromDate} → ${req.toDate} (${req.days}d)", fontWeight = FontWeight.Bold)
+                        Surface(shape = RoundedCornerShape(8.dp), color = pillColor.copy(alpha = 0.14f)) {
+                            Text(
+                                text = when (req.status) {
+                                    "Approved" -> "Accepted"
+                                    "Rejected" -> "Declined"
+                                    else -> req.status
+                                },
+                                color = pillColor,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
-                    AssistChip(onClick = {}, label = { Text(req.status) })
+                    Text(req.reason, style = MaterialTheme.typography.bodySmall)
+                    if (req.autoMarkedPresent == true || req.status == "Approved") {
+                        Text(
+                            "Attendance automatically marked Present for approved dates",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldSuccess
+                        )
+                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-fun StudentProfileTab(ui: MarkItUiState, vm: MarkItViewModel) {
-    var showPwdDialog by remember { mutableStateOf(false) }
-    var newPwd by remember { mutableStateOf("") }
-    val context = LocalContext.current
-    val present = ui.studentRecentDays.count { it.status == "Present" }
-    val absent = ui.studentRecentDays.count { it.status == "Absent" }
-    val leave = ui.studentRecentDays.count { it.status == "Late" }
-    val total = present + absent + leave
-    val rate = if (total > 0) (present * 100.0 / total) else 100.0
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = CardDefaults.outlinedCardBorder()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(ui.currentUser.name, style = MaterialTheme.typography.titleLarge)
-                Text("ID: ${ui.currentUser.id}", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    ui.currentUser.className ?: ui.currentUser.subtitle,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-
-        if (ui.currentUser.role == com.markit.campus.model.UserRole.student) {
-            OutlinedButton(
-                onClick = { vm.shareStudentAttendanceCard(context, present, absent, leave, rate) },
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(Icons.Rounded.Download, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Download / Share Attendance Card")
-            }
-        }
-
-        OutlinedButton(
-            onClick = { showPwdDialog = true },
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Rounded.Key, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Change Portal Password")
-        }
-
-        OutlinedButton(
-            onClick = { vm.toggleTheme() },
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Rounded.Contrast, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (ui.darkTheme) "Switch to Light Theme" else "Switch to Dark Theme")
-        }
-
-        Button(
-            onClick = { vm.logout() },
-            colors = ButtonDefaults.buttonColors(containerColor = CrimsonAlert),
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Rounded.Logout, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Sign Out")
-        }
-    }
-
-    if (showPwdDialog) {
-        AlertDialog(
-            onDismissRequest = { showPwdDialog = false },
-            title = { Text("Change Password") },
-            text = {
-                OutlinedTextField(
-                    value = newPwd,
-                    onValueChange = { newPwd = it },
-                    label = { Text("New Password (min 6 chars)") },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = newPwd.length >= 6,
-                    onClick = {
-                        vm.changePassword(newPwd)
-                        showPwdDialog = false
-                        newPwd = ""
-                    }
-                ) { Text("Update") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPwdDialog = false }) { Text("Cancel") }
-            }
-        )
     }
 }

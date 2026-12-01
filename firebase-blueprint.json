@@ -123,7 +123,7 @@
         "toDate": { "type": "string", "minLength": 1, "maxLength": 32 },
         "days": { "type": "number" },
         "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
-        "status": { "type": "string", "enum": ["Pending", "Approved", "Acknowledged"] },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected", "Acknowledged"] },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "submittedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
@@ -159,7 +159,7 @@
         "targetUserId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "message": { "type": "string", "minLength": 1, "maxLength": 400 },
-        "type": { "type": "string", "enum": ["promotion", "attendance", "leave", "system"] },
+        "type": { "type": "string", "enum": ["promotion", "attendance", "leave", "system", "password_reset"] },
         "read": { "type": "boolean" },
         "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
@@ -180,6 +180,25 @@
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["teacherId", "name", "initials", "subject", "wing", "assignedSectionCodes", "updatedAt"]
+    },
+    "PasswordResetRequestDoc": {
+      "title": "PasswordResetRequestDoc",
+      "description": "User forgot-password approval request showing whether requested from login screen or inside app.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userRole": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "className": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "source": { "type": "string", "enum": ["login_side", "inner_side"] },
+        "reason": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "requestedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "resolvedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "userName", "userRole", "className", "source", "status", "requestedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -226,6 +245,10 @@
     "/teacher_allocations/{teacherId}": {
       "schema": { "$ref": "#/entities/TeacherAllocationDoc" },
       "description": "Faculty section allocations."
+    },
+    "/password_reset_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PasswordResetRequestDoc" },
+      "description": "Admin-approved password reset requests with source tracking (login_side vs inner_side)."
     }
   }
 }

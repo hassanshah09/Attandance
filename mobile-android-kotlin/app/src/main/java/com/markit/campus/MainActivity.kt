@@ -8,10 +8,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -21,8 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,6 +58,7 @@ data class SidebarNavItem(
 )
 
 class MainActivity : ComponentActivity() {
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MarkItNotificationHelper.ensureChannels(this)
@@ -58,6 +73,7 @@ class MainActivity : ComponentActivity() {
             var adminTab by remember { mutableIntStateOf(0) }
             var teacherTab by remember { mutableIntStateOf(0) }
             var studentTab by remember { mutableIntStateOf(0) }
+            var showNotificationsSheet by remember { mutableStateOf(false) }
 
             val notifLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
@@ -83,189 +99,364 @@ class MainActivity : ComponentActivity() {
             }
 
             MarkItTheme(darkTheme = ui.darkTheme) {
-                if (!ui.isAuthenticated) {
-                    Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
-                        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-                            LoginScreen(
-                                ui = ui,
-                                onLogin = { id, pwd -> vm.login(id, pwd) },
-                                onSetupAdmin = { id, name, pwd -> vm.setupAdmin(id, name, pwd) },
-                                onUpdateServerUrl = { vm.updateServerUrl(it) },
-                                onToggleTheme = { vm.toggleTheme() }
-                            )
-                        }
-                    }
-                } else {
-                    val navItems = when (ui.currentUser.role) {
-                        UserRole.admin -> listOf(
-                            SidebarNavItem(0, "Overview", Icons.Rounded.Dashboard),
-                            SidebarNavItem(1, "Live Classes", Icons.Rounded.FactCheck),
-                            SidebarNavItem(2, "IDs & Promote", Icons.Rounded.School),
-                            SidebarNavItem(3, "Roster", Icons.Rounded.Group),
-                            SidebarNavItem(4, "Audit Log", Icons.Rounded.History)
-                        )
-
-                        UserRole.teacher -> listOf(
-                            SidebarNavItem(0, "Today's Classes", Icons.Rounded.Schedule),
-                            SidebarNavItem(1, "Alerts & Reminders", Icons.Rounded.Notifications),
-                            SidebarNavItem(2, "Profile", Icons.Rounded.Person)
-                        )
-
-                        UserRole.student -> listOf(
-                            SidebarNavItem(0, "Home", Icons.Rounded.Home),
-                            SidebarNavItem(1, "Apply Leave", Icons.Rounded.EventNote),
-                            SidebarNavItem(2, "Profile", Icons.Rounded.Person)
-                        )
-                    }
-
-                    val activeTab = when (ui.currentUser.role) {
-                        UserRole.admin -> adminTab
-                        UserRole.teacher -> teacherTab
-                        UserRole.student -> studentTab
-                    }
-
-                    val onSelectTab: (Int) -> Unit = { idx ->
-                        when (ui.currentUser.role) {
-                            UserRole.admin -> adminTab = idx
-                            UserRole.teacher -> teacherTab = idx
-                            UserRole.student -> studentTab = idx
-                        }
-                        scope.launch { drawerState.close() }
-                    }
-
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val isTablet = maxWidth >= 600.dp
-
-                        ModalNavigationDrawer(
-                            drawerState = drawerState,
-                            drawerContent = {
-                                MarkItDarkBlueYellowSidebar(
-                                    role = ui.currentUser.role,
-                                    userName = ui.currentUser.name,
-                                    userId = ui.currentUser.id,
-                                    initials = ui.currentUser.initials,
-                                    items = navItems,
-                                    selectedIndex = activeTab,
-                                    onSelectItem = onSelectTab,
-                                    onLogout = {
-                                        scope.launch { drawerState.close() }
-                                        vm.logout()
-                                    }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!ui.isAuthenticated) {
+                        Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
+                            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                                LoginScreen(
+                                    ui = ui,
+                                    onLogin = { id, pwd -> vm.login(id, pwd) },
+                                    onSetupAdmin = { id, name, pwd -> vm.setupAdmin(id, name, pwd) },
+                                    onSubmitForgotPassword = { id, reason ->
+                                        vm.submitForgotPassword(id, "login_side", reason)
+                                    },
+                                    onCheckForgotStatus = { id -> vm.checkForgotStatus(id) },
+                                    onClearForgotStatus = { vm.clearForgotStatus() },
+                                    onUpdateServerUrl = { vm.updateServerUrl(it) },
+                                    onToggleTheme = { vm.toggleTheme() }
                                 )
                             }
-                        ) {
-                            Row(modifier = Modifier.fillMaxSize()) {
-                                if (isTablet) {
-                                    NavigationRail(
-                                        containerColor = SidebarDarkBlue,
-                                        contentColor = Color.White,
-                                        header = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 12.dp, bottom = 8.dp)
-                                                    .size(40.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(SidebarActiveGlass),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.VerifiedUser,
-                                                    contentDescription = "MarkIt",
-                                                    tint = SidebarYellowActive
-                                                )
-                                            }
+                        }
+                    } else {
+                        val navItems = when (ui.currentUser.role) {
+                            UserRole.admin -> listOf(
+                                SidebarNavItem(0, "Dashboard", Icons.Rounded.Dashboard),
+                                SidebarNavItem(1, "Today's Attendance", Icons.Rounded.FactCheck),
+                                SidebarNavItem(2, "Yearly Attendance", Icons.Rounded.BarChart),
+                                SidebarNavItem(3, "Class Teachers", Icons.Rounded.SupervisorAccount),
+                                SidebarNavItem(4, "Class Subjects", Icons.Rounded.MenuBook),
+                                SidebarNavItem(5, "Users & Passwords", Icons.Rounded.Badge),
+                                SidebarNavItem(6, "Leaves & Activity", Icons.Rounded.EventAvailable),
+                                SidebarNavItem(7, "More Features", Icons.Rounded.Lock)
+                            )
+
+                            UserRole.teacher -> listOf(
+                                SidebarNavItem(0, "Today's Roll Call", Icons.Rounded.Schedule),
+                                SidebarNavItem(1, "Leave Requests", Icons.Rounded.EventNote),
+                                SidebarNavItem(2, "My Subjects", Icons.Rounded.MenuBook),
+                                SidebarNavItem(3, "More Features", Icons.Rounded.Lock),
+                                SidebarNavItem(4, "My Profile", Icons.Rounded.Person)
+                            )
+
+                            UserRole.student -> listOf(
+                                SidebarNavItem(0, "Home", Icons.Rounded.Home),
+                                SidebarNavItem(1, "My Subjects", Icons.Rounded.MenuBook),
+                                SidebarNavItem(2, "Apply Leave", Icons.Rounded.EventNote),
+                                SidebarNavItem(3, "More Features", Icons.Rounded.Lock),
+                                SidebarNavItem(4, "My Profile", Icons.Rounded.Person)
+                            )
+                        }
+
+                        val activeTab = when (ui.currentUser.role) {
+                            UserRole.admin -> adminTab
+                            UserRole.teacher -> teacherTab
+                            UserRole.student -> studentTab
+                        }
+
+                        val onSelectTab: (Int) -> Unit = { idx ->
+                            when (ui.currentUser.role) {
+                                UserRole.admin -> adminTab = idx
+                                UserRole.teacher -> teacherTab = idx
+                                UserRole.student -> studentTab = idx
+                            }
+                            scope.launch { drawerState.close() }
+                        }
+
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val isTablet = maxWidth >= 600.dp
+
+                            ModalNavigationDrawer(
+                                drawerState = drawerState,
+                                drawerContent = {
+                                    MarkItDarkBlueYellowSidebar(
+                                        role = ui.currentUser.role,
+                                        userName = ui.currentUser.name,
+                                        userId = ui.currentUser.id,
+                                        initials = ui.currentUser.initials,
+                                        items = navItems,
+                                        selectedIndex = activeTab,
+                                        onSelectItem = onSelectTab,
+                                        onLogout = {
+                                            scope.launch { drawerState.close() }
+                                            vm.logout()
                                         }
-                                    ) {
-                                        navItems.forEach { item ->
-                                            val selected = item.index == activeTab
-                                            NavigationRailItem(
-                                                selected = selected,
-                                                onClick = { onSelectTab(item.index) },
-                                                icon = {
-                                                    Icon(
-                                                        imageVector = item.icon,
-                                                        contentDescription = item.label
-                                                    )
-                                                },
-                                                label = { Text(item.label, maxLines = 1) },
-                                                colors = NavigationRailItemDefaults.colors(
-                                                    selectedIconColor = SidebarYellowActive,
-                                                    selectedTextColor = Color.White,
-                                                    indicatorColor = SidebarActiveGlass,
-                                                    unselectedIconColor = SidebarTextMuted,
-                                                    unselectedTextColor = SidebarTextMuted
-                                                )
-                                            )
-                                        }
-                                    }
+                                    )
                                 }
-
-                                Scaffold(
-                                    modifier = Modifier.weight(1f),
-                                    containerColor = MaterialTheme.colorScheme.background,
-                                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                                    topBar = {
-                                        MarkItTopBar(
-                                            title = when (ui.currentUser.role) {
-                                                UserRole.admin -> "Admin & Principal"
-                                                UserRole.teacher -> "Faculty Workspace"
-                                                UserRole.student -> "Student Portal"
-                                            },
-                                            roleLabel = when (ui.currentUser.role) {
-                                                UserRole.admin -> "Admin"
-                                                UserRole.teacher -> "Teacher"
-                                                UserRole.student -> "Student"
-                                            },
-                                            unreadCount = ui.notifications.count { !it.read },
-                                            darkTheme = ui.darkTheme,
-                                            onOpenDrawer = { scope.launch { drawerState.open() } },
-                                            onToggleTheme = { vm.toggleTheme() },
-                                            onAlertsClick = {
-                                                vm.markNotificationsRead()
-                                                if (ui.currentUser.role == UserRole.admin) adminTab = 4
-                                                else if (ui.currentUser.role == UserRole.teacher) teacherTab = 1
+                            ) {
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    if (isTablet) {
+                                        NavigationRail(
+                                            containerColor = SidebarDarkBlue,
+                                            contentColor = Color.White,
+                                            header = {
+                                                Image(
+                                                    painter = painterResource(id = R.drawable.markit_logo),
+                                                    contentDescription = "MarkIt",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .padding(top = 12.dp, bottom = 8.dp)
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                )
                                             }
-                                        )
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                navItems.forEach { item ->
+                                                    val selected = item.index == activeTab
+                                                    NavigationRailItem(
+                                                        selected = selected,
+                                                        onClick = { onSelectTab(item.index) },
+                                                        icon = {
+                                                            Icon(
+                                                                imageVector = item.icon,
+                                                                contentDescription = item.label
+                                                            )
+                                                        },
+                                                        label = { Text(item.label, maxLines = 1) },
+                                                        colors = NavigationRailItemDefaults.colors(
+                                                            selectedIconColor = SidebarYellowActive,
+                                                            selectedTextColor = Color.White,
+                                                            indicatorColor = SidebarActiveGlass,
+                                                            unselectedIconColor = SidebarTextMuted,
+                                                            unselectedTextColor = SidebarTextMuted
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-                                ) { padding ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(MaterialTheme.colorScheme.background)
-                                            .padding(padding)
-                                    ) {
-                                        when (ui.currentUser.role) {
-                                            UserRole.admin -> AdminPortalScreen(
-                                                ui = ui,
-                                                vm = vm,
-                                                selectedTab = adminTab,
-                                                onTabChange = { adminTab = it },
-                                                showBottomBar = !isTablet
-                                            )
 
-                                            UserRole.teacher -> TeacherPortalScreen(
-                                                ui = ui,
-                                                vm = vm,
-                                                selectedTab = teacherTab,
-                                                onTabChange = { teacherTab = it },
-                                                showBottomBar = !isTablet
+                                    Scaffold(
+                                        modifier = Modifier.weight(1f),
+                                        containerColor = MaterialTheme.colorScheme.background,
+                                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                                        topBar = {
+                                            MarkItTopBar(
+                                                title = when (ui.currentUser.role) {
+                                                    UserRole.admin -> "Admin Portal"
+                                                    UserRole.teacher -> "Teacher Portal"
+                                                    UserRole.student -> "Student Portal"
+                                                },
+                                                roleLabel = ui.currentUser.nickname?.takeIf { it.isNotBlank() }
+                                                    ?: ui.currentUser.name,
+                                                unreadCount = ui.notifications.count { !it.read },
+                                                darkTheme = ui.darkTheme,
+                                                isOffline = ui.isOffline,
+                                                pendingSyncCount = ui.pendingSyncCount,
+                                                onOpenDrawer = { scope.launch { drawerState.open() } },
+                                                onToggleTheme = { vm.toggleTheme() },
+                                                onAlertsClick = { showNotificationsSheet = true }
                                             )
+                                        }
+                                    ) { padding ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(MaterialTheme.colorScheme.background)
+                                                .padding(padding)
+                                        ) {
+                                            when (ui.currentUser.role) {
+                                                UserRole.admin -> AdminPortalScreen(
+                                                    ui = ui,
+                                                    vm = vm,
+                                                    selectedTab = adminTab,
+                                                    onTabChange = { adminTab = it },
+                                                    showBottomBar = !isTablet
+                                                )
 
-                                            UserRole.student -> StudentPortalScreen(
-                                                ui = ui,
-                                                vm = vm,
-                                                selectedTab = studentTab,
-                                                onTabChange = { studentTab = it },
-                                                showBottomBar = !isTablet
-                                            )
+                                                UserRole.teacher -> TeacherPortalScreen(
+                                                    ui = ui,
+                                                    vm = vm,
+                                                    selectedTab = teacherTab,
+                                                    onTabChange = { teacherTab = it },
+                                                    showBottomBar = !isTablet
+                                                )
+
+                                                UserRole.student -> StudentPortalScreen(
+                                                    ui = ui,
+                                                    vm = vm,
+                                                    selectedTab = studentTab,
+                                                    onTabChange = { studentTab = it },
+                                                    showBottomBar = !isTablet
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    // Coming Soon Modal for Locked Modules
+                    ui.lockedModuleModal?.let { mod ->
+                        AlertDialog(
+                            onDismissRequest = { vm.dismissLockedModule() },
+                            icon = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = NavyPrimary) },
+                            title = { Text("${mod.title} — Coming Soon") },
+                            text = { Text(mod.description) },
+                            confirmButton = {
+                                Button(onClick = { vm.dismissLockedModule() }) { Text("Got It") }
+                            }
+                        )
+                    }
+
+                    // Notification Reading Panel (Single Mark Read + Mark All Read)
+                    if (showNotificationsSheet && ui.isAuthenticated) {
+                        ModalBottomSheet(onDismissRequest = { showNotificationsSheet = false }) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Alerts for ${ui.currentUser.id}",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    TextButton(onClick = { vm.markNotificationsRead() }) {
+                                        Text("Mark All Read")
+                                    }
+                                }
+
+                                if (ui.notifications.isEmpty()) {
+                                    Card(shape = RoundedCornerShape(14.dp)) {
+                                        Text(
+                                            "No alerts right now. Reminders, leave updates, and attendance notices appear here.",
+                                            modifier = Modifier.padding(16.dp),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.heightIn(max = 420.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(ui.notifications, key = { it.id }) { n ->
+                                            Card(
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = CardDefaults.cardColors(
+                                                    containerColor = if (n.read)
+                                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                    else MaterialTheme.colorScheme.surface
+                                                ),
+                                                border = CardDefaults.outlinedCardBorder()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(n.title, fontWeight = FontWeight.Bold)
+                                                        Text(n.message, style = MaterialTheme.typography.bodySmall)
+                                                        Text(
+                                                            n.createdAt,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    if (!n.read) {
+                                                        FilledTonalButton(
+                                                            onClick = { vm.markSingleNotificationRead(n.id) }
+                                                        ) {
+                                                            Text("Mark Read")
+                                                        }
+                                                    } else {
+                                                        Text(
+                                                            "Read",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(16.dp))
+                            }
+                        }
+                    }
+
+                    // 7-Second Animated Branded Splash Overlay
+                    AnimatedVisibility(
+                        visible = ui.isSplashVisible,
+                        exit = fadeOut(animationSpec = tween(400))
+                    ) {
+                        MarkItSplashOverlay(onSkip = { vm.dismissSplash() })
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MarkItSplashOverlay(onSkip: () -> Unit) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 7000, easing = LinearEasing)
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SidebarDarkBlue)
+            .clickable { onSkip() }
+            .padding(32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.markit_logo),
+                contentDescription = "MarkIt Logo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(116.dp)
+                    .clip(RoundedCornerShape(26.dp))
+            )
+            Text(
+                text = "MarkIt",
+                style = MaterialTheme.typography.headlineLarge,
+                color = Color.White,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Simple Daily School Attendance & Leave Tracking",
+                style = MaterialTheme.typography.bodyMedium,
+                color = SidebarYellowActive,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(12.dp))
+            LinearProgressIndicator(
+                progress = { progress.value },
+                modifier = Modifier
+                    .width(220.dp)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = SidebarYellowActive,
+                trackColor = Color.White.copy(alpha = 0.2f)
+            )
+            Text(
+                text = "Tap anywhere to continue",
+                style = MaterialTheme.typography.labelSmall,
+                color = SidebarTextMuted
+            )
         }
     }
 }
@@ -293,25 +484,23 @@ private fun MarkItDarkBlueYellowSidebar(
                 .padding(horizontal = 14.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
+                    Image(
+                        painter = painterResource(id = R.drawable.markit_logo),
+                        contentDescription = "MarkIt",
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(SidebarActiveGlass),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = SidebarYellowActive
-                        )
-                    }
+                    )
                     Column {
                         Text(
                             text = "MarkIt",
@@ -321,8 +510,8 @@ private fun MarkItDarkBlueYellowSidebar(
                         )
                         Text(
                             text = when (role) {
-                                UserRole.admin -> "Admin & Principal"
-                                UserRole.teacher -> "Faculty Portal"
+                                UserRole.admin -> "Admin Portal"
+                                UserRole.teacher -> "Teacher Portal"
                                 UserRole.student -> "Student Portal"
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -433,6 +622,8 @@ private fun MarkItTopBar(
     roleLabel: String,
     unreadCount: Int,
     darkTheme: Boolean,
+    isOffline: Boolean,
+    pendingSyncCount: Int,
     onOpenDrawer: () -> Unit,
     onToggleTheme: () -> Unit,
     onAlertsClick: () -> Unit
@@ -451,7 +642,7 @@ private fun MarkItTopBar(
             ),
             navigationIcon = {
                 IconButton(onClick = onOpenDrawer) {
-                    Icon(Icons.Rounded.Menu, contentDescription = "Open Sidebar")
+                    Icon(Icons.Rounded.Menu, contentDescription = "Open Menu")
                 }
             },
             title = {
@@ -465,7 +656,8 @@ private fun MarkItTopBar(
                     Text(
                         text = roleLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (darkTheme) SidebarTextMuted else MutedSlate
+                        color = if (darkTheme) SidebarTextMuted else MutedSlate,
+                        maxLines = 1
                     )
                 }
             },
@@ -483,7 +675,7 @@ private fun MarkItTopBar(
                             }
                         }
                     ) {
-                        Icon(Icons.Rounded.Notifications, contentDescription = "Alerts")
+                        Icon(Icons.Rounded.Notifications, contentDescription = "Notifications")
                     }
                 }
                 IconButton(onClick = onToggleTheme) {
@@ -494,6 +686,33 @@ private fun MarkItTopBar(
                 }
             }
         )
+        if (isOffline || pendingSyncCount > 0) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = if (isOffline) AmberWarning.copy(alpha = 0.2f) else EmeraldSoft
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isOffline) Icons.Rounded.WifiOff else Icons.Rounded.Sync,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = if (isOffline) AmberWarning else EmeraldSuccess
+                    )
+                    Text(
+                        text = if (isOffline)
+                            "Offline Mode (${pendingSyncCount} change(s) waiting to sync once internet connects)"
+                        else
+                            "Online — syncing $pendingSyncCount offline change(s)...",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
         HorizontalDivider(thickness = 1.dp, color = borderColor)
     }
 }

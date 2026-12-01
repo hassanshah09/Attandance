@@ -4,7 +4,9 @@ import android.content.Context
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.SetOptions
 import com.markit.campus.BuildConfig
 import com.markit.campus.model.ClassSection
@@ -14,9 +16,11 @@ import kotlinx.coroutines.tasks.await
  * Direct Cloud Firestore integration connected to project `gen-lang-client-0260195252`
  * and database `ai-studio-fe740588-d941-4f8a-8dcf-9b685892b1c9`.
  * Mirrors the web app's per-day schema: /attendance_days/{dateKey}/records/{classId}/students/{studentId}
- * Works both when `google-services.json` is present and via safe programmatic FirebaseApp fallback.
+ * Includes persistent offline disk cache so writes queue offline and sync automatically when online.
  */
 class FirebaseRepository(private val context: Context) {
+
+    private var cachedDb: FirebaseFirestore? = null
 
     private fun ensureFirebaseApp(): FirebaseApp? {
         return runCatching {
@@ -36,9 +40,18 @@ class FirebaseRepository(private val context: Context) {
     }
 
     private fun firestoreOrNull(): FirebaseFirestore? {
+        cachedDb?.let { return it }
         val app = ensureFirebaseApp() ?: return null
         return runCatching {
-            FirebaseFirestore.getInstance(app, BuildConfig.FIRESTORE_DB_ID)
+            val instance = FirebaseFirestore.getInstance(app, BuildConfig.FIRESTORE_DB_ID)
+            runCatching {
+                val settings = FirebaseFirestoreSettings.Builder()
+                    .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build())
+                    .build()
+                instance.firestoreSettings = settings
+            }
+            cachedDb = instance
+            instance
         }.getOrNull()
     }
 

@@ -1,0 +1,21 @@
+name = "markit-campus"
+main = "worker.ts"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/ws"]
+not_found_handling = "single-page-application"
+
+[[durable_objects.bindings]]
+name = "MARKIT_DO"
+class_name = "MarkItDurableObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MarkItDurableObject"]
+
+# Optional: configure ADMIN_PASSCODE or ALLOWED_ORIGINS in Cloudflare Dashboard
+# -> Workers & Pages -> markit-campus -> Settings -> Variables and Secrets

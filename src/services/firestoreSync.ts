@@ -8,10 +8,12 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { signInWithPopup } from 'firebase/auth';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import {
   AuditLogEvent,
   ClassSection,
+  PasswordResetRequest,
   ProvisionedUser,
   StudentLeaveRequest,
   TeacherAllocation,
@@ -197,7 +199,16 @@ export async function syncAuditLogToFirestore(evt: AuditLogEvent) {
   const safeId = sanitizeId(evt.id);
   const path = `audit_logs/${safeId}`;
   try {
-    await setDoc(doc(db, 'audit_logs', safeId), {
+    const ref = doc(db, 'audit_logs', safeId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const prevAck = Boolean(snap.data()?.acknowledged);
+      if (!prevAck && evt.acknowledged) {
+        await updateDoc(ref, { acknowledged: true });
+      }
+      return;
+    }
+    await setDoc(ref, {
       id: safeId,
       category: evt.category,
       badgeLabel: clampStr(evt.badgeLabel, 64, 'Log'),
@@ -262,6 +273,31 @@ export async function syncTeacherAllocationToFirestore(alloc: TeacherAllocation)
   }
 }
 
+export async function syncPasswordResetRequestToFirestore(reqItem: PasswordResetRequest) {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const safeId = sanitizeId(reqItem.id);
+  const path = `password_reset_requests/${safeId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      id: safeId,
+      userId: sanitizeId(reqItem.userId),
+      userName: clampStr(reqItem.userName, 120, 'User'),
+      userRole: reqItem.userRole,
+      className: clampStr(reqItem.className, 64, 'Campus'),
+      source: reqItem.source,
+      status: reqItem.status,
+      requestedAt: clampStr(reqItem.requestedAt, 64, 'Today'),
+      updatedAt: serverTimestamp(),
+    };
+    if (reqItem.reason) payload.reason = clampStr(reqItem.reason, 300);
+    if (reqItem.resolvedAt) payload.resolvedAt = clampStr(reqItem.resolvedAt, 64);
+    await setDoc(doc(db, 'password_reset_requests', safeId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
 export async function syncInitialClassesToFirestore(classes: ClassSection[], dateKey: string) {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
@@ -293,6 +329,71 @@ export async function syncInitialClassesToFirestore(classes: ClassSection[], dat
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
+}
+
+export async function syncWorkspaceSnapshotToFirestore(params: {
+  dateKey: string;
+  classes: ClassSection[];
+  leaveRequests: StudentLeaveRequest[];
+  auditLogs: AuditLogEvent[];
+  teacherAllocations: TeacherAllocation[];
+  passwordResetRequests: PasswordResetRequest[];
+  notifications: UserNotification[];
+  promptLogin?: boolean;
+}): Promise<{ email: string; syncedClasses: number; syncedLeaves: number }> {
+  if ((!auth.currentUser || !auth.currentUser.emailVerified) && params.promptLogin !== false) {
+    await signInWithPopup(auth, googleProvider);
+  }
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified Google Admin sign-in is required to sync with Cloud Firestore.');
+  }
+
+  await ensureAdminMemberDoc();
+  await syncInitialClassesToFirestore(params.classes, params.dateKey);
+
+  for (const alloc of params.teacherAllocations.slice(0, 60)) {
+    await syncTeacherAllocationToFirestore(alloc);
+  }
+  for (const lr of params.leaveRequests.slice(0, 40)) {
+    await syncLeaveRequestToFirestore(lr);
+  }
+  for (const pr of params.passwordResetRequests.slice(0, 25)) {
+    await syncPasswordResetRequestToFirestore(pr);
+  }
+  for (const evt of params.auditLogs.slice(0, 25)) {
+    await syncAuditLogToFirestore(evt);
+  }
+  for (const n of params.notifications.slice(0, 25)) {
+    await syncNotificationToFirestore(n);
+  }
+
+  return {
+    email: user.email || '',
+    syncedClasses: params.classes.length,
+    syncedLeaves: Math.min(40, params.leaveRequests.length),
+  };
+}
+
+let autoSyncRunning = false;
+export function autoSyncActiveWorkspaceToFirestore(params: {
+  dateKey: string;
+  classes: ClassSection[];
+  leaveRequests: StudentLeaveRequest[];
+  auditLogs: AuditLogEvent[];
+  teacherAllocations: TeacherAllocation[];
+  passwordResetRequests: PasswordResetRequest[];
+  notifications: UserNotification[];
+}) {
+  if (!isFirebaseAdminActive() || autoSyncRunning) return;
+  autoSyncRunning = true;
+  void syncWorkspaceSnapshotToFirestore({ ...params, promptLogin: false })
+    .catch(() => {
+      // keep background sync silent if popup/rules session expired
+    })
+    .finally(() => {
+      autoSyncRunning = false;
+    });
 }
 
 export function subscribeFirestoreDailyAttendance(

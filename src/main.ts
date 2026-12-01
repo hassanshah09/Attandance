@@ -1,30 +1,33 @@
-import { onAuthStateChanged, signInWithPopup } from 'firebase/auth';
 import './index.css';
-import { auth, googleProvider } from './firebase';
 import {
-  ensureAdminMemberDoc,
-  subscribeFirestoreDailyAttendance,
-  syncClassAttendanceToFirestore,
-} from './services/firestoreSync';
-import {
-  ASSETS,
   AttendanceStatus,
+  DEFAULT_ANNUAL_LEAVE_LIMIT,
   getTodayDateKey,
+  LOCKED_MODULES,
   UserProfile,
 } from './types/markit';
 import {
+  clearDeviceUserInServiceWorker,
   registerNotificationServiceWorker,
   requestPushPermission,
+  syncDeviceUserToServiceWorker,
   triggerDeviceNotification,
 } from './utils/notifications';
 import {
   AdminTab,
+  esc,
+  OfflineQueuedAction,
   PortalState,
   renderAppShell,
   renderLoginScreen,
+  renderSplashScreen,
   StudentTab,
   TeacherTab,
 } from './portal/renderViews';
+import {
+  autoSyncActiveWorkspaceToFirestore,
+  syncWorkspaceSnapshotToFirestore,
+} from './services/firestoreSync';
 
 const EMPTY_PROFILE: UserProfile = {
   id: '',
@@ -32,23 +35,108 @@ const EMPTY_PROFILE: UserProfile = {
   name: 'Guest',
   title: 'MarkIt Portal',
   subtitle: 'Not Signed In',
-  avatarUrl: ASSETS.logo,
   initials: 'MK',
   campusCode: 'MK-01',
-  campusName: 'MarkIt Campus Portal',
+  campusName: 'MarkIt School Portal',
 };
 
+const STORAGE_TOKEN_KEY = 'markit_auth_token';
+const STORAGE_DEVICE_ID_KEY = 'markit_device_id';
+const STORAGE_ACTIVE_USER_KEY = 'markit_active_user_id';
+const STORAGE_OFFLINE_QUEUE_KEY = 'markit_offline_queue';
+const STORAGE_CACHED_WS_PREFIX = 'markit_cached_ws_';
+const STORAGE_API_BASE_KEY = 'markit_api_base_url';
+
+function normalizeBaseUrl(raw: unknown): string {
+  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  return /^https?:\/\/[^/\s]+/i.test(cleaned) ? cleaned : '';
+}
+
+function getConfiguredApiBaseUrl(): string {
+  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_API_BASE_KEY) : '';
+  const fromSaved = normalizeBaseUrl(saved);
+  if (fromSaved) return fromSaved;
+  const fromEnv = normalizeBaseUrl((import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL);
+  return fromEnv;
+}
+
+function buildApiUrl(path: string): string {
+  const base = getConfiguredApiBaseUrl();
+  return base ? `${base}${path}` : path;
+}
+
+function buildWsUrl(token: string, dateKey: string): string {
+  const base = getConfiguredApiBaseUrl();
+  const qs = `token=${encodeURIComponent(token)}&dateKey=${encodeURIComponent(dateKey)}`;
+  if (base) {
+    const u = new URL(base);
+    const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${u.host}/ws?${qs}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws?${qs}`;
+}
+
+function getOrCreateDeviceId(): string {
+  const existing = localStorage.getItem(STORAGE_DEVICE_ID_KEY);
+  if (existing && existing.length >= 6) return existing;
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  const randHex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const generated =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `web-${crypto.randomUUID()}`
+      : `web-${Date.now().toString(36)}-${randHex}`;
+  localStorage.setItem(STORAGE_DEVICE_ID_KEY, generated);
+  return generated;
+}
+
+function loadOfflineQueue(): OfflineQueuedAction[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_OFFLINE_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOfflineQueue(queue: OfflineQueuedAction[]) {
+  try {
+    localStorage.setItem(STORAGE_OFFLINE_QUEUE_KEY, JSON.stringify(queue));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const deviceId = getOrCreateDeviceId();
+
 const state: PortalState = {
+  showSplash: true,
   theme: (localStorage.getItem('markit_theme_mode') as 'light' | 'dark') || 'light',
   routePath: window.location.pathname.toLowerCase(),
   isAuthenticated: false,
   adminSetupRequired: false,
+  isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  isSyncingOffline: false,
+  offlineQueue: loadOfflineQueue(),
+  deviceId,
+  busyAction: null,
   currentUser: EMPTY_PROFILE,
   selectedDate: getTodayDateKey(),
+  selectedYear: new Date().getFullYear(),
+  annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
   availableDates: [getTodayDateKey()],
   dailyTrend: [],
   classes: [],
+  classIncharges: [],
+  subjectClasses: [],
+  yearAnalytics: null,
+  studentYearSummary: null,
+  studentLeaveQuota: null,
   leaveRequests: [],
+  passwordResetRequests: [],
   teacherAllocations: [],
   auditEvents: [],
   watchlist: [],
@@ -59,25 +147,41 @@ const state: PortalState = {
   adminTab: 'overview',
   teacherTab: 'today',
   studentTab: 'today',
+  analyticsViewMode: 'class',
+  analyticsClassFilter: 'All',
+  analyticsStudentId: '',
+  analyticsStudentSearch: '',
   activeClassId: null,
   teacherReviewStage: false,
   auditFilter: 'all',
   gradeFilter: 'Nursery',
+  subjectGradeFilter: 'All',
   dirSearch: '',
   classStatusFilter: 'all',
+  registryClassSearch: '',
   inspectingClassId: null,
-  editingTeacherId: null,
+  inspectStudentSearch: '',
+  inspectStatusFilter: 'all',
   leaveModalStudentId: null,
+  lockedModuleModal: null,
   mobileDrawerOpen: false,
-  firebaseEmail: null,
+  notifPanelOpen: false,
+  forgotModalOpen: false,
+  forgotStatusText: null,
+  apiBaseUrl: getConfiguredApiBaseUrl(),
+  backendUnreachable: false,
+  serverModalOpen: false,
+  serverTestMessage: null,
   toast: null,
   loginError: null,
   issuedCred: null,
 };
 
-let authToken: string | null = localStorage.getItem('markit_auth_token');
+let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
 let ws: WebSocket | null = null;
-let firestoreUnsub: (() => void) | null = null;
+let splashTimer: number | null = null;
+let devicePollTimer: number | null = null;
+const alertedNotifIds = new Set<string>();
 
 function applyThemeClass() {
   document.documentElement.classList.toggle('dark', state.theme === 'dark');
@@ -86,12 +190,36 @@ function applyThemeClass() {
 function showToast(msg: string) {
   state.toast = msg;
   render();
-  setTimeout(() => {
+  window.setTimeout(() => {
     if (state.toast === msg) {
       state.toast = null;
       render();
     }
-  }, 3500);
+  }, 3600);
+}
+
+function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
+  try {
+    localStorage.setItem(
+      `${STORAGE_CACHED_WS_PREFIX}${payload.user.id.toLowerCase()}`,
+      JSON.stringify(payload)
+    );
+    localStorage.setItem(STORAGE_ACTIVE_USER_KEY, payload.user.id);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadCachedWorkspaceForRememberedUser(): { user: UserProfile; workspace: Record<string, unknown> } | null {
+  try {
+    const activeId = localStorage.getItem(STORAGE_ACTIVE_USER_KEY);
+    if (!activeId) return null;
+    const raw = localStorage.getItem(`${STORAGE_CACHED_WS_PREFIX}${activeId.toLowerCase()}`);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 
 async function api(path: string, opts: RequestInit = {}) {
@@ -100,9 +228,31 @@ async function api(path: string, opts: RequestInit = {}) {
     ...((opts.headers as Record<string, string>) || {}),
   };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
-  const resp = await fetch(path, { ...opts, headers });
-  const data = await resp.json().catch(() => ({}));
-  return { ok: resp.ok, status: resp.status, data };
+  try {
+    const resp = await fetch(buildApiUrl(path), { ...opts, headers });
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      state.backendUnreachable = true;
+      return {
+        ok: false,
+        status: resp.status,
+        data: {
+          error:
+            'Backend API server is not connected on this domain. Click "Server" above to set your backend URL (or set VITE_API_BASE_URL in Netlify).',
+        },
+        networkError: false,
+      };
+    }
+    const data = await resp.json().catch(() => ({}));
+    state.backendUnreachable = false;
+    if (!state.isOnline) {
+      state.isOnline = true;
+    }
+    return { ok: resp.ok, status: resp.status, data, networkError: false };
+  } catch {
+    state.isOnline = false;
+    return { ok: false, status: 0, data: { error: 'No internet connection' }, networkError: true };
+  }
 }
 
 function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
@@ -112,8 +262,15 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   if (w.selectedDate) state.selectedDate = w.selectedDate;
   if (w.availableDates) state.availableDates = w.availableDates;
   if (w.dailyTrend) state.dailyTrend = w.dailyTrend;
+  if (typeof w.annualLeaveLimit === 'number') state.annualLeaveLimit = w.annualLeaveLimit;
   state.classes = w.classes || [];
+  state.classIncharges = w.classIncharges || [];
+  state.subjectClasses = w.subjectClasses || [];
+  state.yearAnalytics = w.yearAnalytics || null;
+  state.studentYearSummary = w.studentYearSummary || null;
+  state.studentLeaveQuota = w.studentLeaveQuota || null;
   state.leaveRequests = w.leaveRequests || [];
+  state.passwordResetRequests = w.passwordResetRequests || [];
   state.teacherAllocations = w.teacherAllocations || [];
   state.auditEvents = w.auditEvents || [];
   state.watchlist = w.watchlist || [];
@@ -121,18 +278,199 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.notifications = w.notifications || [];
   state.studentRecentDays = w.studentRecentDays || [];
   state.studentSubjects = w.studentSubjects || [];
+  if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
+    state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
+  }
+  cacheWorkspaceLocally(payload);
+  if (payload.user.role === 'admin' && state.isOnline) {
+    autoSyncActiveWorkspaceToFirestore({
+      dateKey: state.selectedDate,
+      classes: state.classes,
+      leaveRequests: state.leaveRequests,
+      auditLogs: state.auditEvents,
+      teacherAllocations: state.teacherAllocations,
+      passwordResetRequests: state.passwordResetRequests,
+      notifications: state.notifications,
+    });
+  }
+}
+
+function enqueueOfflineAction(action: Omit<OfflineQueuedAction, 'id' | 'createdAt'>) {
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Date.now().toString(36);
+  const next: OfflineQueuedAction = {
+    ...action,
+    id: `off-${Date.now()}-${suffix}`,
+    createdAt: new Date().toISOString(),
+  };
+  state.offlineQueue = [...state.offlineQueue, next];
+  saveOfflineQueue(state.offlineQueue);
+}
+
+async function callOrQueueMutation(
+  label: string,
+  endpoint: string,
+  body: Record<string, unknown>,
+  optimisticUpdate?: () => void
+) {
+  if (!navigator.onLine || !state.isOnline) {
+    optimisticUpdate?.();
+    enqueueOfflineAction({ label, endpoint, method: 'POST', body });
+    if (state.isAuthenticated) {
+      cacheWorkspaceLocally({
+        user: state.currentUser,
+        workspace: {
+          selectedDate: state.selectedDate,
+          availableDates: state.availableDates,
+          dailyTrend: state.dailyTrend,
+          annualLeaveLimit: state.annualLeaveLimit,
+          classes: state.classes,
+          classIncharges: state.classIncharges,
+          subjectClasses: state.subjectClasses,
+          yearAnalytics: state.yearAnalytics,
+          studentYearSummary: state.studentYearSummary,
+          studentLeaveQuota: state.studentLeaveQuota,
+          leaveRequests: state.leaveRequests,
+          passwordResetRequests: state.passwordResetRequests,
+          teacherAllocations: state.teacherAllocations,
+          auditEvents: state.auditEvents,
+          watchlist: state.watchlist,
+          directory: state.directory,
+          notifications: state.notifications,
+          studentRecentDays: state.studentRecentDays,
+          studentSubjects: state.studentSubjects,
+        },
+      });
+    }
+    showToast(`Offline: ${label} saved on device and will sync when internet returns.`);
+    return { queued: true, ok: true, data: {} as Record<string, any> };
+  }
+
+  const res = await api(endpoint, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+  if (res.networkError) {
+    optimisticUpdate?.();
+    enqueueOfflineAction({ label, endpoint, method: 'POST', body });
+    if (state.isAuthenticated) {
+      cacheWorkspaceLocally({
+        user: state.currentUser,
+        workspace: {
+          selectedDate: state.selectedDate,
+          availableDates: state.availableDates,
+          dailyTrend: state.dailyTrend,
+          annualLeaveLimit: state.annualLeaveLimit,
+          classes: state.classes,
+          classIncharges: state.classIncharges,
+          subjectClasses: state.subjectClasses,
+          yearAnalytics: state.yearAnalytics,
+          studentYearSummary: state.studentYearSummary,
+          studentLeaveQuota: state.studentLeaveQuota,
+          leaveRequests: state.leaveRequests,
+          passwordResetRequests: state.passwordResetRequests,
+          teacherAllocations: state.teacherAllocations,
+          auditEvents: state.auditEvents,
+          watchlist: state.watchlist,
+          directory: state.directory,
+          notifications: state.notifications,
+          studentRecentDays: state.studentRecentDays,
+          studentSubjects: state.studentSubjects,
+        },
+      });
+    }
+    showToast(`Connection lost: ${label} saved offline.`);
+    return { queued: true, ok: true, data: {} as Record<string, any> };
+  }
+
+  return { queued: false, ok: res.ok, data: res.data || {} };
+}
+
+async function flushOfflineQueue() {
+  if (state.isSyncingOffline || state.offlineQueue.length === 0) return;
+  if (!navigator.onLine || !authToken) return;
+
+  state.isSyncingOffline = true;
+  render();
+
+  const remaining: OfflineQueuedAction[] = [];
+  let syncedCount = 0;
+
+  for (let i = 0; i < state.offlineQueue.length; i++) {
+    const item = state.offlineQueue[i];
+    const res = await api(item.endpoint, {
+      method: item.method || 'POST',
+      body: JSON.stringify(item.body),
+    });
+    if (res.networkError) {
+      remaining.push(...state.offlineQueue.slice(i));
+      break;
+    }
+    if (res.ok || res.status < 500) {
+      syncedCount++;
+    }
+  }
+
+  state.offlineQueue = remaining;
+  saveOfflineQueue(remaining);
+  state.isSyncingOffline = false;
+
+  if (syncedCount > 0) {
+    await reloadWorkspace();
+    autoSyncActiveWorkspaceToFirestore({
+      dateKey: state.selectedDate,
+      classes: state.classes,
+      leaveRequests: state.leaveRequests,
+      auditLogs: state.auditEvents,
+      teacherAllocations: state.teacherAllocations,
+      passwordResetRequests: state.passwordResetRequests,
+      notifications: state.notifications,
+    });
+    showToast(`Internet restored! Synced ${syncedCount} offline update(s) to server & Cloud.`);
+  } else {
+    render();
+  }
+}
+
+async function bindActiveDeviceUser(userId: string) {
+  localStorage.setItem(STORAGE_ACTIVE_USER_KEY, userId);
+  await syncDeviceUserToServiceWorker(state.deviceId, userId, getConfiguredApiBaseUrl());
+  if (authToken && state.isOnline) {
+    await api('/api/device/register', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId: state.deviceId }),
+    });
+  }
+}
+
+async function pollDeviceNotifications() {
+  if (!state.isAuthenticated || !state.currentUser.id || !state.isOnline) return;
+  const activeId = state.currentUser.id;
+  const res = await api(
+    `/api/device/notifications?deviceId=${encodeURIComponent(state.deviceId)}&userId=${encodeURIComponent(activeId)}`
+  );
+  if (!res.ok || !res.data?.authorized) return;
+  if (state.currentUser.id.toLowerCase() !== activeId.toLowerCase()) return;
+
+  const list = Array.isArray(res.data.notifications) ? res.data.notifications : [];
+  for (const n of list) {
+    if (!n.read && n.id && !alertedNotifIds.has(n.id)) {
+      alertedNotifIds.add(n.id);
+      void triggerDeviceNotification(n.title || 'MarkIt Alert', n.message || '', `markit-${n.id}`);
+    }
+  }
 }
 
 function connectWs() {
-  if (!authToken) return;
+  if (!authToken || !state.isOnline || state.backendUnreachable) return;
   if (ws) {
     ws.close();
     ws = null;
   }
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(
-    `${proto}//${window.location.host}/ws?token=${encodeURIComponent(authToken)}&dateKey=${encodeURIComponent(state.selectedDate)}`
-  );
+  ws = new WebSocket(buildWsUrl(authToken, state.selectedDate));
   ws.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data) as {
@@ -149,11 +487,14 @@ function connectWs() {
       };
       if (msg.type === 'workspace:sync') {
         if (msg.user && msg.workspace) {
+          if (state.currentUser.id && msg.user.id.toLowerCase() !== state.currentUser.id.toLowerCase()) {
+            return;
+          }
           applyWorkspace({ user: msg.user, workspace: msg.workspace });
         } else {
           void reloadWorkspace();
         }
-        if (msg.pushAlert) {
+        if (msg.pushAlert && state.isAuthenticated) {
           const roleOk = !msg.pushAlert.targetRole || msg.pushAlert.targetRole === state.currentUser.role;
           const userOk =
             !msg.pushAlert.targetUserIds?.length ||
@@ -173,27 +514,27 @@ function connectWs() {
 
 async function reloadWorkspace() {
   if (!authToken) return;
-  const res = await api(`/api/workspace?dateKey=${encodeURIComponent(state.selectedDate)}`);
+  const res = await api(
+    `/api/workspace?dateKey=${encodeURIComponent(state.selectedDate)}&year=${state.selectedYear}`
+  );
   if (res.ok && res.data?.workspace) {
     applyWorkspace(res.data);
     render();
   } else if (res.status === 401) {
     authToken = null;
-    localStorage.removeItem('markit_auth_token');
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
     state.isAuthenticated = false;
+    state.currentUser = EMPTY_PROFILE;
+    void clearDeviceUserInServiceWorker();
     render();
+  } else if (res.networkError) {
+    const cached = loadCachedWorkspaceForRememberedUser();
+    if (cached) {
+      applyWorkspace(cached);
+      render();
+    }
   }
-}
-
-function attachFirestoreListener() {
-  if (firestoreUnsub) {
-    firestoreUnsub();
-    firestoreUnsub = null;
-  }
-  if (!state.firebaseEmail) return;
-  firestoreUnsub = subscribeFirestoreDailyAttendance(state.selectedDate, () => {
-    void reloadWorkspace();
-  });
 }
 
 function downloadExcelCsv(filename: string, rows: string[]) {
@@ -211,13 +552,76 @@ function render() {
   const root = document.getElementById('app');
   if (!root) return;
   applyThemeClass();
-  const content = state.isAuthenticated ? renderAppShell(state) : renderLoginScreen(state);
+
+  const activeEl = document.activeElement as HTMLInputElement | null;
+  const focusAction = activeEl?.dataset?.action;
+  const preserveFocus =
+    focusAction === 'dir-search' ||
+    focusAction === 'analytics-student-search' ||
+    focusAction === 'registry-class-search' ||
+    focusAction === 'inspect-student-search';
+  const selStart = preserveFocus && activeEl ? activeEl.selectionStart : null;
+
+  const content = state.showSplash
+    ? renderSplashScreen(state)
+    : state.isAuthenticated
+    ? renderAppShell(state)
+    : renderLoginScreen(state);
+
   root.innerHTML =
     content +
     (state.toast
-      ? `<div class="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span>${state.toast}</span></div>`
+      ? `<div class="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span>${esc(state.toast)}</span></div>`
       : '');
+
   bindEvents();
+
+  if (preserveFocus && focusAction) {
+    const nextInput = document.querySelector<HTMLInputElement>(`[data-action="${focusAction}"]`);
+    if (nextInput) {
+      nextInput.focus();
+      if (selStart !== null) {
+        nextInput.setSelectionRange(selStart, selStart);
+      }
+    }
+  }
+}
+
+async function handleSignOut() {
+  const tokenToRevoke = authToken;
+  ws?.close();
+  ws = null;
+  authToken = null;
+  alertedNotifIds.clear();
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  state.isAuthenticated = false;
+  state.currentUser = EMPTY_PROFILE;
+  state.notifications = [];
+  state.mobileDrawerOpen = false;
+  state.notifPanelOpen = false;
+  state.activeClassId = null;
+  state.teacherReviewStage = false;
+  await clearDeviceUserInServiceWorker();
+  if (tokenToRevoke && navigator.onLine) {
+    fetch(buildApiUrl('/api/device/unregister'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenToRevoke}`,
+      },
+      body: JSON.stringify({ deviceId: state.deviceId }),
+    }).catch(() => undefined);
+    fetch(buildApiUrl('/api/auth/logout'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenToRevoke}`,
+      },
+      body: JSON.stringify({ deviceId: state.deviceId }),
+    }).catch(() => undefined);
+  }
+  render();
 }
 
 function bindEvents() {
@@ -226,16 +630,27 @@ function bindEvents() {
     const fd = new FormData(e.target as HTMLFormElement);
     const userId = String(fd.get('userId') || '').trim();
     const password = String(fd.get('password') || '');
+    state.busyAction = 'login';
+    render();
     const res = await api('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ userId, password, dateKey: state.selectedDate }),
+      body: JSON.stringify({ userId, password, dateKey: state.selectedDate, deviceId: state.deviceId }),
     });
+    state.busyAction = null;
     if (res.ok && res.data.token) {
       authToken = res.data.token;
-      localStorage.setItem('markit_auth_token', authToken!);
+      localStorage.setItem(STORAGE_TOKEN_KEY, authToken!);
+      alertedNotifIds.clear();
       state.loginError = null;
+      state.forgotModalOpen = false;
+      state.forgotStatusText = null;
+      state.adminTab = 'overview';
+      state.teacherTab = 'today';
+      state.studentTab = 'today';
       applyWorkspace(res.data);
+      await bindActiveDeviceUser(res.data.user.id);
       connectWs();
+      void pollDeviceNotifications();
       render();
     } else {
       state.loginError = res.data?.error || 'Invalid ID or password';
@@ -246,20 +661,25 @@ function bindEvents() {
   document.getElementById('setup-admin-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'setup-admin';
+    render();
     const res = await api('/api/auth/setup-admin', {
       method: 'POST',
       body: JSON.stringify({
         adminId: String(fd.get('adminId') || 'admin'),
-        name: String(fd.get('name') || 'Campus Admin & Principal'),
+        name: String(fd.get('name') || 'Tariq Mahmood'),
         password: String(fd.get('password') || ''),
+        deviceId: state.deviceId,
       }),
     });
+    state.busyAction = null;
     if (res.ok && res.data.token) {
       authToken = res.data.token;
-      localStorage.setItem('markit_auth_token', authToken!);
+      localStorage.setItem(STORAGE_TOKEN_KEY, authToken!);
       state.adminSetupRequired = false;
       state.loginError = null;
       applyWorkspace(res.data);
+      await bindActiveDeviceUser(res.data.user.id);
       connectWs();
       render();
     } else {
@@ -268,20 +688,77 @@ function bindEvents() {
     }
   });
 
+  document.getElementById('login-forgot-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const userId = String(fd.get('userId') || '').trim();
+    const reason = String(fd.get('reason') || '').trim();
+    if (!userId) return;
+    state.busyAction = 'forgot-login';
+    render();
+    const res = await api('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ userId, source: 'login_side', reason }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.forgotStatusText = `Request sent to Admin (from Login Screen) for ${userId}. Status: Pending Approval.`;
+      render();
+    } else {
+      state.forgotStatusText = res.data?.error || 'Could not send reset request';
+      render();
+    }
+  });
+
+  document.getElementById('server-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const raw = String(fd.get('apiBaseUrl') || '').trim();
+    const clean = normalizeBaseUrl(raw);
+    if (!clean) {
+      state.serverTestMessage = 'Enter a valid http:// or https:// backend URL.';
+      render();
+      return;
+    }
+    state.busyAction = 'save-server-url';
+    state.serverTestMessage = null;
+    render();
+    localStorage.setItem(STORAGE_API_BASE_KEY, clean);
+    state.apiBaseUrl = clean;
+    const health = await api('/api/health');
+    if (health.ok) {
+      const statusRes = await api('/api/auth/status');
+      if (statusRes.ok) {
+        state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
+      }
+      state.backendUnreachable = false;
+      state.loginError = null;
+      state.serverTestMessage = 'Connected! Live database & API verified.';
+    } else {
+      state.serverTestMessage = health.data?.error || 'Could not reach /api/health on that URL.';
+    }
+    state.busyAction = null;
+    render();
+  });
+
   document.getElementById('provision-user-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target as HTMLFormElement);
     const role = String(fd.get('role') || 'student');
+    const className = state.gradeFilter === 'Teachers' ? 'Nursery' : state.gradeFilter;
+    state.busyAction = 'provision-user';
+    render();
     const res = await api('/api/admin/users', {
       method: 'POST',
       body: JSON.stringify({
         id: String(fd.get('id') || '').trim(),
         role,
         name: String(fd.get('name') || '').trim(),
-        className: state.gradeFilter,
+        className,
         password: String(fd.get('password') || '').trim() || undefined,
       }),
     });
+    state.busyAction = null;
     if (res.ok) {
       state.issuedCred = {
         id: res.data.user.id,
@@ -290,57 +767,137 @@ function bindEvents() {
         password: res.data.issuedPassword,
       };
       await reloadWorkspace();
-      showToast(`Issued ID ${res.data.user.id}`);
+      showToast(`Active login saved: ${res.data.user.id} (${res.data.issuedPassword})`);
     } else {
-      showToast(res.data?.error || 'Could not create ID');
+      render();
+      showToast(res.data?.error || 'Could not create user');
     }
   });
 
-  document.getElementById('roster-assign-form')?.addEventListener('submit', async (e) => {
+  document.getElementById('create-subject-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const form = e.target as HTMLFormElement;
-    const teacherId = form.dataset.teacherId || '';
-    const sectionCodes = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="code"]:checked')).map(
-      (i) => i.value
-    );
-    await api('/api/admin/allocations', {
+    const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'create-subject';
+    render();
+    const res = await api('/api/admin/subjects', {
       method: 'POST',
-      body: JSON.stringify({ teacherId, sectionCodes, publish: true }),
+      body: JSON.stringify({
+        className: String(fd.get('className') || 'Nursery'),
+        subjectName: String(fd.get('subjectName') || '').trim(),
+        teacherId: String(fd.get('teacherId') || ''),
+        schedule: String(fd.get('schedule') || '').trim() || undefined,
+        room: String(fd.get('room') || '').trim() || undefined,
+      }),
     });
-    state.editingTeacherId = null;
-    await reloadWorkspace();
-    showToast(`Published roster update for ${teacherId}`);
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Subject added (${res.data.enrolledCount} students enrolled automatically)`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not add subject');
+    }
+  });
+
+  document.getElementById('leave-policy-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const limit = Number(fd.get('annualLeaveLimit') || DEFAULT_ANNUAL_LEAVE_LIMIT);
+    const res = await api('/api/admin/leave-policy', {
+      method: 'POST',
+      body: JSON.stringify({ annualLeaveLimit: limit }),
+    });
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Annual leave limit saved: ${res.data.annualLeaveLimit} days/year`);
+    } else {
+      showToast(res.data?.error || 'Invalid leave limit');
+    }
   });
 
   document.getElementById('student-leave-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target as HTMLFormElement);
+    const type = String(fd.get('type') || 'Sick') as 'Sick' | 'Family' | 'Other';
     const fromDate = String(fd.get('fromDate') || state.selectedDate);
     const toDate = String(fd.get('toDate') || state.selectedDate);
-    const res = await api('/api/student/leaves', {
-      method: 'POST',
-      body: JSON.stringify({
-        type: String(fd.get('type') || 'Sick'),
-        fromDate,
-        toDate,
-        days: 1,
-        reason: String(fd.get('reason') || ''),
-      }),
-    });
-    if (res.ok) {
+    const reason = String(fd.get('reason') || '');
+    state.busyAction = 'submit-leave';
+    render();
+
+    const out = await callOrQueueMutation(
+      'Leave request',
+      '/api/student/leaves',
+      { type, fromDate, toDate, reason },
+      () => {
+        state.leaveRequests = [
+          {
+            id: `LR-LOCAL-${Date.now()}`,
+            studentId: state.currentUser.id,
+            studentName: state.currentUser.name,
+            gradeSection: state.currentUser.className || 'Class',
+            type,
+            fromDate,
+            toDate,
+            days: 1,
+            reason,
+            status: 'Pending',
+            submittedAt: 'Saved Offline',
+          },
+          ...state.leaveRequests,
+        ];
+      }
+    );
+    state.busyAction = null;
+    if (!out.queued && out.ok) {
       await reloadWorkspace();
-      showToast('Leave request sent to Teacher & Admin');
+      showToast('Leave request sent to Class Teacher & Admin');
+    } else if (!out.ok) {
+      render();
+      showToast(out.data?.error || 'Could not submit leave');
+    } else {
+      render();
     }
   });
 
-  document.getElementById('change-password-form')?.addEventListener('submit', async (e) => {
+  document.getElementById('update-profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target as HTMLFormElement);
-    const res = await api('/api/auth/change-password', {
-      method: 'POST',
-      body: JSON.stringify({ newPassword: String(fd.get('newPassword') || '') }),
+    const name = String(fd.get('name') || '').trim();
+    const nickname = String(fd.get('nickname') || '').trim();
+    const bio = String(fd.get('bio') || '').trim();
+    const subjectDetailsField = fd.get('subjectDetails');
+    const subjectDetails =
+      subjectDetailsField !== null ? String(subjectDetailsField).trim() : undefined;
+    const newPassword = String(fd.get('newPassword') || '').trim();
+    state.busyAction = 'update-profile';
+    render();
+    const payloadBody: Record<string, unknown> = {
+      name,
+      nickname,
+      bio,
+      ...(subjectDetails !== undefined ? { subjectDetails } : {}),
+      ...(newPassword ? { newPassword } : {}),
+    };
+    const out = await callOrQueueMutation('Profile update', '/api/auth/update-profile', payloadBody, () => {
+      state.currentUser = {
+        ...state.currentUser,
+        name: name || state.currentUser.name,
+        nickname: nickname || undefined,
+        bio: bio || undefined,
+        ...(subjectDetails !== undefined ? { subjectDetails: subjectDetails || undefined } : {}),
+      };
     });
-    showToast(res.ok ? 'Password updated' : res.data?.error || 'Update failed');
+    state.busyAction = null;
+    if (!out.queued && out.ok) {
+      await reloadWorkspace();
+      showToast(newPassword ? 'Profile & new password saved!' : 'Profile updated!');
+    } else if (!out.ok) {
+      render();
+      showToast(out.data?.error || 'Could not update profile');
+    } else {
+      render();
+    }
   });
 
   document.querySelectorAll<HTMLElement>('[data-nav-tab]').forEach((el) => {
@@ -357,7 +914,13 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-action]').forEach((el) => {
     const act = el.dataset.action;
-    if (act === 'toggle-theme') {
+    if (act === 'skip-splash') {
+      el.onclick = () => {
+        if (splashTimer !== null) window.clearTimeout(splashTimer);
+        state.showSplash = false;
+        render();
+      };
+    } else if (act === 'toggle-theme') {
       el.onclick = () => {
         state.theme = state.theme === 'light' ? 'dark' : 'light';
         localStorage.setItem('markit_theme_mode', state.theme);
@@ -365,13 +928,7 @@ function bindEvents() {
       };
     } else if (act === 'logout') {
       el.onclick = () => {
-        ws?.close();
-        ws = null;
-        authToken = null;
-        localStorage.removeItem('markit_auth_token');
-        state.isAuthenticated = false;
-        state.mobileDrawerOpen = false;
-        render();
+        void handleSignOut();
       };
     } else if (act === 'open-drawer') {
       el.onclick = () => {
@@ -386,63 +943,172 @@ function bindEvents() {
     } else if (act === 'enable-push') {
       el.onclick = async () => {
         const perm = await requestPushPermission();
-        showToast(perm === 'granted' ? 'Push alerts enabled!' : `Notification status: ${perm}`);
+        if (perm === 'granted' && state.isAuthenticated) {
+          await bindActiveDeviceUser(state.currentUser.id);
+        }
+        showToast(perm === 'granted' ? 'Alerts enabled for this device!' : `Notification status: ${perm}`);
       };
-    } else if (act === 'read-alerts') {
+    } else if (act === 'open-notif-panel') {
+      el.onclick = () => {
+        state.notifPanelOpen = true;
+        render();
+      };
+    } else if (act === 'close-notif-panel') {
+      el.onclick = () => {
+        state.notifPanelOpen = false;
+        render();
+      };
+    } else if (act === 'close-locked-modal') {
+      el.onclick = () => {
+        state.lockedModuleModal = null;
+        render();
+      };
+    } else if (act === 'mark-all-read') {
       el.onclick = async () => {
         await api('/api/notifications/read', { method: 'POST' });
         state.notifications = state.notifications.map((n) => ({ ...n, read: true }));
-        if (state.currentUser.role === 'teacher') state.teacherTab = 'alerts';
-        if (state.currentUser.role === 'admin') state.adminTab = 'reports';
         render();
+        showToast('All notifications marked as read');
+      };
+    } else if (act === 'sync-offline-now') {
+      el.onclick = () => {
+        void flushOfflineQueue();
+      };
+    } else if (act === 'open-forgot-modal') {
+      el.onclick = () => {
+        state.forgotModalOpen = true;
+        state.forgotStatusText = null;
+        render();
+      };
+    } else if (act === 'close-forgot-modal') {
+      el.onclick = () => {
+        state.forgotModalOpen = false;
+        render();
+      };
+    } else if (act === 'open-server-modal') {
+      el.onclick = () => {
+        state.serverModalOpen = true;
+        state.serverTestMessage = null;
+        render();
+      };
+    } else if (act === 'close-server-modal') {
+      el.onclick = () => {
+        state.serverModalOpen = false;
+        render();
+      };
+    } else if (act === 'reset-server-url') {
+      el.onclick = async () => {
+        localStorage.removeItem(STORAGE_API_BASE_KEY);
+        state.apiBaseUrl = getConfiguredApiBaseUrl();
+        const statusRes = await api('/api/auth/status');
+        if (statusRes.ok) {
+          state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
+          state.backendUnreachable = false;
+          state.serverTestMessage = 'Reset to default server connection.';
+        } else {
+          state.serverTestMessage = statusRes.data?.error || 'Reset complete; backend not reachable on same host.';
+        }
+        render();
+      };
+    } else if (act === 'check-forgot-status') {
+      el.onclick = async () => {
+        const input = document.querySelector<HTMLInputElement>('#login-forgot-form input[name="userId"]');
+        const userId = input?.value.trim() || '';
+        if (!userId) {
+          state.forgotStatusText = 'Please enter your User ID first.';
+          render();
+          return;
+        }
+        const res = await api(`/api/auth/forgot-status?userId=${encodeURIComponent(userId)}`);
+        if (res.ok && res.data?.found) {
+          state.forgotStatusText = res.data.hint || `Status: ${res.data.status}`;
+        } else {
+          state.forgotStatusText = 'No password reset request found for that User ID.';
+        }
+        render();
+      };
+    } else if (act === 'inner-forgot-password') {
+      el.onclick = async () => {
+        const res = await api('/api/auth/forgot-password', {
+          method: 'POST',
+          body: JSON.stringify({
+            userId: state.currentUser.id,
+            source: 'inner_side',
+            reason: 'Requested from My Profile screen',
+          }),
+        });
+        showToast(res.ok ? 'Reset request sent to Admin (from Inside App)!' : res.data?.error || 'Could not send request');
       };
     } else if (act === 'change-date') {
       el.onchange = async () => {
         state.selectedDate = (el as HTMLInputElement).value;
         ws?.send(JSON.stringify({ type: 'set-date', dateKey: state.selectedDate }));
         await reloadWorkspace();
-        attachFirestoreListener();
+      };
+    } else if (act === 'change-analytics-year') {
+      el.onchange = async () => {
+        state.selectedYear = Number((el as HTMLSelectElement).value) || new Date().getFullYear();
+        await reloadWorkspace();
+      };
+    } else if (act === 'analytics-student-search') {
+      el.oninput = () => {
+        state.analyticsStudentSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'select-analytics-student') {
+      el.onchange = () => {
+        state.analyticsStudentId = (el as HTMLSelectElement).value;
+        render();
       };
     } else if (act === 'broadcast-reminder') {
       el.onclick = async () => {
+        state.busyAction = 'broadcast';
+        render();
         await api('/api/admin/broadcast', {
           method: 'POST',
           body: JSON.stringify({ dateKey: state.selectedDate }),
         });
-        showToast('Broadcast push reminder sent to pending teachers');
+        state.busyAction = null;
+        render();
+        showToast('Reminder sent to pending Class Teachers');
       };
     } else if (act === 'export-attendance-csv') {
       el.onclick = () => {
-        const rows = ['Date,Section,Grade,Subject,Teacher,Status,Student ID,Student Name,Attendance'];
+        const rows = ['Date,Class,Class Teacher,Status,Student ID,Student Name,Attendance'];
         state.classes.forEach((c) => {
           c.students.forEach((s) => {
             rows.push(
-              `${state.selectedDate},${c.code},${c.gradeLabel},"${c.subject}","${c.teacherName}",${c.status},${s.id},"${s.name}",${s.status}`
+              `${state.selectedDate},${c.gradeLabel},"${c.teacherName}",${c.status},${s.id},"${s.name}",${s.status}`
             );
           });
         });
         downloadExcelCsv(`MarkIt_Attendance_${state.selectedDate}.csv`, rows);
         showToast('Attendance Excel sheet downloaded');
       };
-    } else if (act === 'link-google') {
+    } else if (act === 'sync-cloud-db') {
       el.onclick = async () => {
+        if (state.busyAction === 'sync-cloud') return;
+        state.busyAction = 'sync-cloud';
+        render();
         try {
-          const cred = await signInWithPopup(auth, googleProvider);
-          await ensureAdminMemberDoc();
-          state.firebaseEmail = cred.user.email || cred.user.displayName || 'Connected';
-          attachFirestoreListener();
+          const out = await syncWorkspaceSnapshotToFirestore({
+            dateKey: state.selectedDate,
+            classes: state.classes,
+            leaveRequests: state.leaveRequests,
+            auditLogs: state.auditEvents,
+            teacherAllocations: state.teacherAllocations,
+            passwordResetRequests: state.passwordResetRequests,
+            notifications: state.notifications,
+            promptLogin: true,
+          });
+          showToast(`Saved ${out.syncedClasses} classes & ${out.syncedLeaves} leaves to Cloud Firestore`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Cloud sync cancelled or failed';
+          showToast(msg.length > 90 ? 'Please sign in with your Admin Google account to sync' : msg);
+        } finally {
+          state.busyAction = null;
           render();
-          showToast('Cloud Firestore connected');
-        } catch {
-          showToast('Google Sign-In cancelled');
         }
-      };
-    } else if (act === 'sync-firestore') {
-      el.onclick = async () => {
-        for (const c of state.classes.filter((x) => x.status === 'marked')) {
-          await syncClassAttendanceToFirestore(state.selectedDate, c);
-        }
-        showToast('Synced marked classes to Cloud Firestore');
       };
     } else if (act === 'dismiss-cred') {
       el.onclick = () => {
@@ -452,6 +1118,27 @@ function bindEvents() {
     } else if (act === 'dir-search') {
       el.oninput = () => {
         state.dirSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'registry-class-search') {
+      el.oninput = () => {
+        state.registryClassSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'clear-registry-search') {
+      el.onclick = () => {
+        state.registryClassSearch = '';
+        render();
+      };
+    } else if (act === 'reset-registry-filters') {
+      el.onclick = () => {
+        state.classStatusFilter = 'all';
+        state.registryClassSearch = '';
+        render();
+      };
+    } else if (act === 'inspect-student-search') {
+      el.oninput = () => {
+        state.inspectStudentSearch = (el as HTMLInputElement).value;
         render();
       };
     } else if (act === 'proceed-review') {
@@ -473,12 +1160,133 @@ function bindEvents() {
     }
   });
 
+  document.querySelectorAll<HTMLElement>('[data-open-locked-module]').forEach((el) => {
+    el.onclick = () => {
+      const mod = LOCKED_MODULES.find((m) => m.id === el.dataset.openLockedModule);
+      if (mod) {
+        state.lockedModuleModal = mod;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-analytics-mode]').forEach((el) => {
+    el.onclick = () => {
+      state.analyticsViewMode = el.dataset.analyticsMode as 'class' | 'student';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-analytics-class]').forEach((el) => {
+    el.onclick = () => {
+      state.analyticsClassFilter = el.dataset.analyticsClass!;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pick-analytics-student]').forEach((el) => {
+    el.onclick = () => {
+      state.analyticsStudentId = el.dataset.pickAnalyticsStudent!;
+      state.analyticsViewMode = 'student';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-assign-incharge]').forEach((el) => {
+    el.onclick = async () => {
+      const gradeCode = el.dataset.assignIncharge!;
+      const sel = document.getElementById(`incharge-select-${gradeCode}`) as HTMLSelectElement | null;
+      const teacherId = sel?.value || '';
+      if (!teacherId) return;
+      const res = await api('/api/admin/incharge', {
+        method: 'POST',
+        body: JSON.stringify({ gradeCode, teacherId }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Class Teacher updated for ${res.data.grade?.name || gradeCode}`);
+      } else {
+        showToast(res.data?.error || 'Could not update Class Teacher');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-subject-grade]').forEach((el) => {
+    el.onclick = () => {
+      state.subjectGradeFilter = el.dataset.subjectGrade!;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-subject]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.deleteSubject!;
+      const res = await api(`/api/admin/subjects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Subject removed');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-mark-notif-read]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.markNotifRead!;
+      await api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
+      state.notifications = state.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-approve-reset]').forEach((el) => {
+    el.onclick = async () => {
+      const reqId = el.dataset.approveReset!;
+      const customInput = document.getElementById(`reset-custom-${reqId}`) as HTMLInputElement | null;
+      const newPassword = customInput?.value.trim() || undefined;
+      const res = await api(`/api/admin/password-resets/${encodeURIComponent(reqId)}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve', newPassword }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Approved reset · Password set to ${res.data.issuedPassword || 'academy123'}`);
+      } else {
+        showToast(res.data?.error || 'Could not approve reset');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reject-reset]').forEach((el) => {
+    el.onclick = async () => {
+      const reqId = el.dataset.rejectReset!;
+      const res = await api(`/api/admin/password-resets/${encodeURIComponent(reqId)}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Password reset declined');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-copy-cred]').forEach((el) => {
+    el.onclick = async () => {
+      const text = el.dataset.copyCred || '';
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`Copied: ${text}`);
+      } catch {
+        showToast(text);
+      }
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-date-chip]').forEach((el) => {
     el.onclick = async () => {
       state.selectedDate = el.dataset.dateChip!;
       ws?.send(JSON.stringify({ type: 'set-date', dateKey: state.selectedDate }));
       await reloadWorkspace();
-      attachFirestoreListener();
     };
   });
 
@@ -488,7 +1296,7 @@ function bindEvents() {
         method: 'POST',
         body: JSON.stringify({ dateKey: state.selectedDate }),
       });
-      showToast('Push reminder sent to teacher');
+      showToast('Reminder sent to Class Teacher');
     };
   });
 
@@ -496,7 +1304,7 @@ function bindEvents() {
     el.onclick = async () => {
       await api(`/api/admin/watchlist/${el.dataset.notifyGuardian}/notify`, { method: 'POST' });
       await reloadWorkspace();
-      showToast('Guardian notified');
+      showToast('Parent notified');
     };
   });
 
@@ -510,6 +1318,15 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-inspect-class]').forEach((el) => {
     el.onclick = () => {
       state.inspectingClassId = el.dataset.inspectClass || null;
+      state.inspectStudentSearch = '';
+      state.inspectStatusFilter = 'all';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-inspect-status]').forEach((el) => {
+    el.onclick = () => {
+      state.inspectStatusFilter = (el.dataset.inspectStatus as 'all' | 'P' | 'A' | 'L') || 'all';
       render();
     };
   });
@@ -549,7 +1366,7 @@ function bindEvents() {
         body: JSON.stringify({ fromClassName: el.dataset.promoteClass }),
       });
       await reloadWorkspace();
-      showToast(res.ok ? `Promoted ${res.data.promotedCount} students` : res.data?.error || 'Promotion failed');
+      showToast(res.ok ? `Moved ${res.data.promotedCount} students to next class` : res.data?.error || 'Failed');
     };
   });
 
@@ -567,14 +1384,8 @@ function bindEvents() {
           password: res.data.issuedPassword,
         };
         await reloadWorkspace();
+        showToast(`Password reset for ${res.data.user.id}: ${res.data.issuedPassword}`);
       }
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-edit-roster]').forEach((el) => {
-    el.onclick = () => {
-      state.editingTeacherId = el.dataset.editRoster || null;
-      render();
     };
   });
 
@@ -587,12 +1398,31 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-approve-leave]').forEach((el) => {
     el.onclick = async () => {
-      await api(`/api/leaves/${el.dataset.approveLeave}/status`, {
+      const res = await api(`/api/leaves/${el.dataset.approveLeave}/status`, {
         method: 'POST',
         body: JSON.stringify({ status: 'Approved' }),
       });
-      await reloadWorkspace();
-      showToast('Leave approved');
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Leave accepted & attendance marked Present');
+      } else {
+        showToast(res.data?.error || 'Could not accept leave');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reject-leave]').forEach((el) => {
+    el.onclick = async () => {
+      const res = await api(`/api/leaves/${el.dataset.rejectLeave}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'Rejected' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Leave rejected');
+      } else {
+        showToast(res.data?.error || 'Could not reject leave');
+      }
     };
   });
 
@@ -613,15 +1443,20 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-batch-class]').forEach((el) => {
     el.onclick = async () => {
-      await api('/api/teacher/attendance/batch', {
-        method: 'POST',
-        body: JSON.stringify({
-          classId: el.dataset.batchClass,
-          status: el.dataset.batchStatus,
-          dateKey: state.selectedDate,
-        }),
-      });
-      await reloadWorkspace();
+      const classId = el.dataset.batchClass!;
+      const status = el.dataset.batchStatus as AttendanceStatus;
+      const out = await callOrQueueMutation(
+        'Batch attendance',
+        '/api/teacher/attendance/batch',
+        { classId, status, dateKey: state.selectedDate },
+        () => {
+          state.classes = state.classes.map((c) =>
+            c.id === classId ? { ...c, students: c.students.map((s) => ({ ...s, status })) } : c
+          );
+        }
+      );
+      if (!out.queued) await reloadWorkspace();
+      else render();
     };
   });
 
@@ -634,16 +1469,26 @@ function bindEvents() {
         render();
         return;
       }
-      await api('/api/teacher/attendance/student', {
-        method: 'POST',
-        body: JSON.stringify({
-          classId: state.activeClassId,
-          studentId,
-          status,
-          dateKey: state.selectedDate,
-        }),
-      });
-      await reloadWorkspace();
+      const classId = state.activeClassId!;
+      const out = await callOrQueueMutation(
+        `Mark ${studentId}`,
+        '/api/teacher/attendance/student',
+        { classId, studentId, status, dateKey: state.selectedDate },
+        () => {
+          state.classes = state.classes.map((c) =>
+            c.id === classId
+              ? {
+                  ...c,
+                  students: c.students.map((s) =>
+                    s.id === studentId ? { ...s, status, leaveReason: undefined } : s
+                  ),
+                }
+              : c
+          );
+        }
+      );
+      if (!out.queued) await reloadWorkspace();
+      else render();
     };
   });
 
@@ -651,18 +1496,27 @@ function bindEvents() {
     el.onclick = async () => {
       const leaveReason = el.dataset.markLeaveReason!;
       const studentId = el.dataset.studentId!;
+      const classId = state.activeClassId!;
       state.leaveModalStudentId = null;
-      await api('/api/teacher/attendance/student', {
-        method: 'POST',
-        body: JSON.stringify({
-          classId: state.activeClassId,
-          studentId,
-          status: 'L',
-          leaveReason,
-          dateKey: state.selectedDate,
-        }),
-      });
-      await reloadWorkspace();
+      const out = await callOrQueueMutation(
+        `Leave mark ${studentId}`,
+        '/api/teacher/attendance/student',
+        { classId, studentId, status: 'L', leaveReason, dateKey: state.selectedDate },
+        () => {
+          state.classes = state.classes.map((c) =>
+            c.id === classId
+              ? {
+                  ...c,
+                  students: c.students.map((s) =>
+                    s.id === studentId ? { ...s, status: 'L', leaveReason } : s
+                  ),
+                }
+              : c
+          );
+        }
+      );
+      if (!out.queued) await reloadWorkspace();
+      else render();
     };
   });
 
@@ -674,39 +1528,86 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-submit-class]').forEach((el) => {
     el.onclick = async () => {
       const classId = el.dataset.submitClass!;
-      const res = await api('/api/teacher/attendance/submit', {
-        method: 'POST',
-        body: JSON.stringify({ classId, dateKey: state.selectedDate }),
-      });
-      if (res.ok) {
-        const cls = state.classes.find((c) => c.id === classId);
-        if (cls && state.firebaseEmail) {
-          await syncClassAttendanceToFirestore(state.selectedDate, { ...cls, status: 'marked' });
+      state.busyAction = 'submit-class';
+      render();
+      const out = await callOrQueueMutation(
+        `Save class attendance`,
+        '/api/teacher/attendance/submit',
+        { classId, dateKey: state.selectedDate },
+        () => {
+          state.classes = state.classes.map((c) => (c.id === classId ? { ...c, status: 'marked' } : c));
+          state.activeClassId = null;
+          state.teacherReviewStage = false;
         }
+      );
+      state.busyAction = null;
+      if (!out.queued && out.ok) {
         state.activeClassId = null;
         state.teacherReviewStage = false;
         await reloadWorkspace();
-        showToast('Attendance submitted & Admin notified!');
+        showToast('Attendance saved & Admin notified!');
+      } else {
+        render();
       }
     };
   });
 }
 
 async function bootstrap() {
-  void registerNotificationServiceWorker();
-  onAuthStateChanged(auth, (fbUser) => {
-    state.firebaseEmail = fbUser?.email || fbUser?.displayName || null;
-    attachFirestoreListener();
+  splashTimer = window.setTimeout(() => {
+    if (state.showSplash) {
+      state.showSplash = false;
+      render();
+    }
+  }, 7000);
+
+  window.addEventListener('online', () => {
+    state.isOnline = true;
+    render();
+    connectWs();
+    void flushOfflineQueue();
+    void pollDeviceNotifications();
   });
+
+  window.addEventListener('offline', () => {
+    state.isOnline = false;
+    render();
+  });
+
+  void registerNotificationServiceWorker();
+  render();
 
   const statusRes = await api('/api/auth/status');
   if (statusRes.ok) {
     state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
+  } else if (statusRes.networkError) {
+    state.isOnline = false;
   }
+
   if (authToken) {
-    await reloadWorkspace();
-    if (state.isAuthenticated) connectWs();
+    if (state.isOnline) {
+      await reloadWorkspace();
+      if (state.isAuthenticated) {
+        await bindActiveDeviceUser(state.currentUser.id);
+        connectWs();
+        void flushOfflineQueue();
+        void pollDeviceNotifications();
+      }
+    } else {
+      const cached = loadCachedWorkspaceForRememberedUser();
+      if (cached) applyWorkspace(cached);
+    }
+  } else {
+    await clearDeviceUserInServiceWorker();
   }
+
+  devicePollTimer = window.setInterval(() => {
+    if (state.isAuthenticated && state.isOnline) {
+      void pollDeviceNotifications();
+    }
+  }, 20000);
+  void devicePollTimer;
+
   render();
 }
 

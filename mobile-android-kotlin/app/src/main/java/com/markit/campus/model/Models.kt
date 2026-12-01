@@ -15,6 +15,8 @@ enum class AttendanceStatus {
     L
 }
 
+const val DEFAULT_ANNUAL_LEAVE_LIMIT = 12
+
 data class GradeCatalogEntry(
     val index: Int,
     val name: String,
@@ -53,29 +55,90 @@ val LEAVE_ISSUE_REASONS = listOf(
     "Other"
 )
 
+data class LockedModuleItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val audience: String,
+    val description: String
+)
+
+val LOCKED_MODULES = listOf(
+    LockedModuleItem(
+        id = "courses",
+        title = "Courses & Syllabus",
+        subtitle = "Term syllabus, chapter plan & study units",
+        audience = "all",
+        description = "Structured subject syllabus tracking, chapter outlines, and learning schedules will unlock in the upcoming release."
+    ),
+    LockedModuleItem(
+        id = "content-upload",
+        title = "Course Content & Notes",
+        subtitle = "Teacher notes, worksheets & PDF uploads",
+        audience = "all",
+        description = "Teachers will be able to upload class notes, handouts, and study files for students to read inside the portal."
+    ),
+    LockedModuleItem(
+        id = "fees",
+        title = "Fee & Challan Module",
+        subtitle = "Monthly fee vouchers, receipts & dues status",
+        audience = "all",
+        description = "Fee voucher generation, payment receipts, and dues reminders are locked for an upcoming update."
+    ),
+    LockedModuleItem(
+        id = "exams",
+        title = "Exams & Report Cards",
+        subtitle = "Test marks, grade sheets & term results",
+        audience = "all",
+        description = "Exam date sheets, mark entry, and printable term report cards are scheduled for the next milestone."
+    ),
+    LockedModuleItem(
+        id = "homework",
+        title = "Daily Diary & Homework",
+        subtitle = "Class tasks & parent homework notices",
+        audience = "all",
+        description = "Daily homework diary entries shared with students and parents will be added soon."
+    ),
+    LockedModuleItem(
+        id = "timetable",
+        title = "Full Campus Timetable",
+        subtitle = "Weekly period slots & room schedules",
+        audience = "all",
+        description = "Complete weekly bell schedule and teacher substitution management are coming soon."
+    )
+)
+
 data class UserProfile(
     val id: String = "",
     val role: UserRole = UserRole.student,
     val name: String = "",
+    val nickname: String? = null,
+    val bio: String? = null,
+    val subjectDetails: String? = null,
     val title: String = "",
     val subtitle: String = "",
     val initials: String = "MK",
     val className: String? = null,
     val sectionCode: String? = null,
     val campusCode: String = "MK-01",
-    val campusName: String = "MarkIt Campus"
+    val campusName: String = "MarkIt School Portal"
 )
 
 data class ProvisionedUser(
     val id: String,
     val role: UserRole,
     val name: String,
+    val nickname: String? = null,
+    val bio: String? = null,
+    val subjectDetails: String? = null,
     val className: String,
     val sectionCode: String,
     val subject: String? = null,
     val guardianName: String? = null,
     val guardianContact: String? = null,
     val hasPassword: Boolean = false,
+    val isActive: Boolean? = true,
+    val assignedPassword: String? = null,
     val previousIds: List<String> = emptyList(),
     val promotedAt: String? = null
 )
@@ -86,6 +149,111 @@ data class IssuedCredential(
     val className: String,
     val password: String,
     val role: UserRole = UserRole.student
+)
+
+data class SubjectClass(
+    val id: String,
+    val className: String,
+    val sectionCode: String,
+    val subjectName: String,
+    val teacherId: String,
+    val teacherName: String,
+    val teacherInitials: String = "MK",
+    val teacherBio: String? = null,
+    val teacherSubjectDetails: String? = null,
+    val schedule: String = "",
+    val room: String = "",
+    val enrolledCount: Int = 0
+)
+
+data class ClassInchargeAssignment(
+    val gradeCode: String,
+    val gradeName: String,
+    val teacherId: String,
+    val teacherName: String,
+    val teacherInitials: String = "MK",
+    val totalStudents: Int = 0
+)
+
+data class PasswordResetRequest(
+    val id: String,
+    val userId: String,
+    val userName: String,
+    val userRole: UserRole,
+    val className: String,
+    val source: String, // "login_side" | "inner_side"
+    val reason: String? = null,
+    val status: String, // "Pending" | "Approved" | "Rejected"
+    val requestedAt: String,
+    val resolvedAt: String? = null,
+    val resolvedBy: String? = null,
+    val issuedPassword: String? = null
+)
+
+data class UserLeaveQuota(
+    val year: Int = LocalDate.now().year,
+    val limit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val usedDays: Int = 0,
+    val remainingDays: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val approvedCount: Int = 0,
+    val pendingCount: Int = 0,
+    val rejectedCount: Int = 0
+)
+
+data class MonthlyCatalogPoint(
+    val monthKey: String,
+    val label: String,
+    val present: Int = 0,
+    val absent: Int = 0,
+    val leave: Int = 0,
+    val rate: Double = 0.0
+)
+
+data class StudentYearSummary(
+    val studentId: String,
+    val studentName: String,
+    val nickname: String? = null,
+    val className: String,
+    val classInchargeName: String = "Class Teacher",
+    val presentDays: Int = 0,
+    val absentDays: Int = 0,
+    val leaveDays: Int = 0,
+    val totalMarkedDays: Int = 0,
+    val attendanceRate: Double = 100.0,
+    val leaveRequestsSent: Int = 0,
+    val leaveApproved: Int = 0,
+    val leaveRejected: Int = 0,
+    val leavePending: Int = 0,
+    val leaveDaysUsed: Int = 0,
+    val annualLeaveLimit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val remainingLeaves: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val monthlyCatalog: List<MonthlyCatalogPoint> = emptyList(),
+    val recentDays: List<StudentRecentDay> = emptyList()
+)
+
+data class ClassYearSummary(
+    val gradeCode: String,
+    val gradeName: String,
+    val classInchargeName: String = "Unassigned",
+    val totalStudents: Int = 0,
+    val presentMarks: Int = 0,
+    val absentMarks: Int = 0,
+    val leaveMarks: Int = 0,
+    val totalMarks: Int = 0,
+    val attendanceRate: Double = 100.0
+)
+
+data class YearAnalyticsPayload(
+    val year: Int = LocalDate.now().year,
+    val availableYears: List<Int> = emptyList(),
+    val annualLeaveLimit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val overallPresent: Int = 0,
+    val overallAbsent: Int = 0,
+    val overallLeave: Int = 0,
+    val overallRate: Double = 100.0,
+    val monthlyCatalog: List<MonthlyCatalogPoint> = emptyList(),
+    val byClass: List<ClassYearSummary> = emptyList(),
+    val students: List<StudentYearSummary> = emptyList()
 )
 
 data class UserNotification(
@@ -103,6 +271,7 @@ data class StudentRosterItem(
     val roll: String,
     val rollCode: String,
     val name: String,
+    val nickname: String? = null,
     val guardianName: String,
     val initials: String,
     val status: AttendanceStatus = AttendanceStatus.P,
@@ -151,7 +320,7 @@ data class StudentRecentDay(
     val dateLabel: String,
     val teacher: String,
     val period: String,
-    val status: String, // "Present" | "Absent" | "Late"
+    val status: String, // "Present" | "Absent" | "Leave" | "Late"
     val note: String? = null
 )
 
@@ -177,7 +346,12 @@ data class StudentLeaveRequest(
     val reason: String,
     val attachmentName: String? = null,
     val submittedAt: String,
-    val status: String // "Pending" | "Approved" | "Acknowledged"
+    val status: String, // "Pending" | "Approved" | "Rejected" | "Acknowledged"
+    val reviewedBy: String? = null,
+    val reviewedAt: String? = null,
+    val autoMarkedPresent: Boolean? = null,
+    val annualUsedAfter: Int? = null,
+    val annualLimit: Int? = null
 )
 
 data class TeacherAllocation(
@@ -226,12 +400,17 @@ data class PushAlertPayload(
 )
 
 data class WorkspacePayload(
-    val user: UserProfile,
-    val selectedDate: String,
+    val user: UserProfile = UserProfile(),
+    val selectedDate: String = todayDateKey(),
     val availableDates: List<String> = emptyList(),
     val dailyTrend: List<DailyTrendPoint> = emptyList(),
+    val annualLeaveLimit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val yearAnalytics: YearAnalyticsPayload? = null,
     val classes: List<ClassSection> = emptyList(),
+    val classIncharges: List<ClassInchargeAssignment> = emptyList(),
+    val subjectClasses: List<SubjectClass> = emptyList(),
     val leaveRequests: List<StudentLeaveRequest> = emptyList(),
+    val passwordResetRequests: List<PasswordResetRequest> = emptyList(),
     val teacherAllocations: List<TeacherAllocation> = emptyList(),
     val auditEvents: List<AuditLogEvent> = emptyList(),
     val watchlist: List<WatchlistStudent> = emptyList(),
@@ -239,6 +418,8 @@ data class WorkspacePayload(
     val notifications: List<UserNotification> = emptyList(),
     val studentRecentDays: List<StudentRecentDay> = emptyList(),
     val studentSubjects: List<StudentSubjectStat> = emptyList(),
+    val studentYearSummary: StudentYearSummary? = null,
+    val studentLeaveQuota: UserLeaveQuota? = null,
     val broadcastSentAt: String? = null
 )
 

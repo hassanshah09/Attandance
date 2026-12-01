@@ -3,36 +3,78 @@ package com.markit.campus.viewmodel
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import com.markit.campus.BuildConfig
 import com.markit.campus.data.FirebaseRepository
 import com.markit.campus.data.MarkItApiClient
 import com.markit.campus.data.WsEvent
 import com.markit.campus.fcm.MarkItNotificationHelper
+import com.markit.campus.fcm.MarkItNotificationWorker
 import com.markit.campus.model.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.LocalDate
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class OfflineQueueEntry(
+    val id: String,
+    val kind: String, // "markStudent" | "batchMark" | "submitClass" | "submitLeave" | "leaveStatus"
+    val classId: String = "",
+    val studentId: String = "",
+    val status: String = "",
+    val dateKey: String = "",
+    val remark: String? = null,
+    val leaveReason: String? = null,
+    val leaveType: String = "",
+    val fromDate: String = "",
+    val toDate: String = "",
+    val days: Int = 1,
+    val reason: String = "",
+    val leaveId: String = ""
+)
 
 data class MarkItUiState(
+    val isSplashVisible: Boolean = true,
     val isLoading: Boolean = true,
     val isAuthenticated: Boolean = false,
     val adminSetupRequired: Boolean = false,
     val darkTheme: Boolean = false,
+    val isOffline: Boolean = false,
+    val pendingSyncCount: Int = 0,
     val wsConnected: Boolean = false,
     val serverUrl: String = BuildConfig.MARKIT_BASE_URL,
     val selectedDate: String = todayDateKey(),
+    val selectedYear: Int = LocalDate.now().year,
     val availableDates: List<String> = listOf(todayDateKey()),
     val dailyTrend: List<DailyTrendPoint> = emptyList(),
+    val annualLeaveLimit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val yearAnalytics: YearAnalyticsPayload? = null,
     val currentUser: UserProfile = UserProfile(),
     val classes: List<ClassSection> = emptyList(),
+    val classIncharges: List<ClassInchargeAssignment> = emptyList(),
+    val subjectClasses: List<SubjectClass> = emptyList(),
     val leaveRequests: List<StudentLeaveRequest> = emptyList(),
+    val passwordResetRequests: List<PasswordResetRequest> = emptyList(),
     val teacherAllocations: List<TeacherAllocation> = emptyList(),
     val auditEvents: List<AuditLogEvent> = emptyList(),
     val watchlist: List<WatchlistStudent> = emptyList(),
@@ -40,32 +82,86 @@ data class MarkItUiState(
     val notifications: List<UserNotification> = emptyList(),
     val studentRecentDays: List<StudentRecentDay> = emptyList(),
     val studentSubjects: List<StudentSubjectStat> = emptyList(),
+    val studentYearSummary: StudentYearSummary? = null,
+    val studentLeaveQuota: UserLeaveQuota? = null,
     val activeTeacherClassId: String? = null,
     val teacherReviewStage: Boolean = false,
     val latestIssuedCredential: IssuedCredential? = null,
+    val lockedModuleModal: LockedModuleItem? = null,
+    val forgotStatusMessage: String? = null,
     val toastMessage: String? = null,
     val errorMessage: String? = null
 )
 
 class MarkItViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("markit_prefs", Context.MODE_PRIVATE)
+    private val gson = Gson()
     private var apiClient = MarkItApiClient(
         prefs.getString("server_url", BuildConfig.MARKIT_BASE_URL) ?: BuildConfig.MARKIT_BASE_URL
     )
     private val firestoreRepo = FirebaseRepository(app)
     private var firestoreListener: ListenerRegistration? = null
+    private val connectivityManager =
+        app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    private val deviceId: String = prefs.getString("device_id", null) ?: run {
+        val created = "and-${UUID.randomUUID()}"
+        prefs.edit().putString("device_id", created).apply()
+        created
+    }
 
     private val _ui = MutableStateFlow(
         MarkItUiState(
             darkTheme = prefs.getBoolean("dark_theme", false),
             serverUrl = prefs.getString("server_url", BuildConfig.MARKIT_BASE_URL)
-                ?: BuildConfig.MARKIT_BASE_URL
+                ?: BuildConfig.MARKIT_BASE_URL,
+            isOffline = !isNetworkCurrentlyAvailable(),
+            pendingSyncCount = loadOfflineQueue().size
         )
     )
     val ui: StateFlow<MarkItUiState> = _ui.asStateFlow()
 
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val wasOffline = _ui.value.isOffline
+            _ui.update { it.copy(isOffline = false) }
+            if ((wasOffline || loadOfflineQueue().isNotEmpty()) && _ui.value.isAuthenticated) {
+                flushOfflineQueueAndRefresh()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            _ui.update { it.copy(isOffline = !isNetworkCurrentlyAvailable(), wsConnected = false) }
+        }
+    }
+
     init {
+        runCatching {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivityManager.registerNetworkCallback(req, networkCallback)
+        }
+        viewModelScope.launch {
+            delay(7000)
+            _ui.update { it.copy(isSplashVisible = false) }
+        }
         bootstrap()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+    }
+
+    private fun isNetworkCurrentlyAvailable(): Boolean {
+        val net = connectivityManager.activeNetwork ?: return false
+        val caps = connectivityManager.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun dismissSplash() {
+        _ui.update { it.copy(isSplashVisible = false) }
     }
 
     private fun bootstrap() {
@@ -76,18 +172,171 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
 
             if (!savedToken.isNullOrBlank()) {
                 apiClient.authToken = savedToken
-                val res = apiClient.fetchWorkspace(_ui.value.selectedDate)
+                val res = apiClient.fetchWorkspace(_ui.value.selectedDate, _ui.value.selectedYear)
                 if (res.isSuccess) {
                     val payload = res.getOrThrow()
+                    bindDeviceSession(payload.user.id)
+                    saveCachedWorkspace(payload)
                     applyWorkspace(payload)
                     startLiveSync(savedToken, payload.selectedDate)
+                    if (! _ui.value.isOffline && loadOfflineQueue().isNotEmpty()) {
+                        flushOfflineQueueAndRefresh()
+                    }
                 } else {
-                    prefs.edit().remove("auth_token").apply()
-                    apiClient.authToken = null
+                    val cached = loadCachedWorkspace()
+                    if (cached != null) {
+                        applyWorkspace(cached)
+                        _ui.update {
+                            it.copy(
+                                isOffline = true,
+                                toastMessage = "Offline mode: loaded cached attendance data"
+                            )
+                        }
+                    } else {
+                        prefs.edit().remove("auth_token").remove("active_user_id").apply()
+                        apiClient.authToken = null
+                    }
                 }
             }
             _ui.update { it.copy(isLoading = false) }
         }
+    }
+
+    private fun saveCachedWorkspace(payload: WorkspacePayload) {
+        runCatching {
+            prefs.edit().putString("cached_workspace_json", gson.toJson(payload)).apply()
+        }
+    }
+
+    private fun persistCurrentWorkspaceSnapshot() {
+        val s = _ui.value
+        if (!s.isAuthenticated) return
+        saveCachedWorkspace(
+            WorkspacePayload(
+                selectedDate = s.selectedDate,
+                availableDates = s.availableDates,
+                dailyTrend = s.dailyTrend,
+                annualLeaveLimit = s.annualLeaveLimit,
+                yearAnalytics = s.yearAnalytics,
+                user = s.currentUser,
+                classes = s.classes,
+                classIncharges = s.classIncharges,
+                subjectClasses = s.subjectClasses,
+                leaveRequests = s.leaveRequests,
+                passwordResetRequests = s.passwordResetRequests,
+                teacherAllocations = s.teacherAllocations,
+                auditEvents = s.auditEvents,
+                watchlist = s.watchlist,
+                directory = s.directory,
+                notifications = s.notifications,
+                studentRecentDays = s.studentRecentDays,
+                studentSubjects = s.studentSubjects,
+                studentYearSummary = s.studentYearSummary,
+                studentLeaveQuota = s.studentLeaveQuota
+            )
+        )
+    }
+
+    private fun loadCachedWorkspace(): WorkspacePayload? {
+        val json = prefs.getString("cached_workspace_json", null) ?: return null
+        return runCatching { gson.fromJson(json, WorkspacePayload::class.java) }.getOrNull()
+    }
+
+    private fun loadOfflineQueue(): MutableList<OfflineQueueEntry> {
+        val json = prefs.getString("offline_queue_json", null) ?: return mutableListOf()
+        val type = object : TypeToken<MutableList<OfflineQueueEntry>>() {}.type
+        return runCatching { gson.fromJson<MutableList<OfflineQueueEntry>>(json, type) }
+            .getOrElse { mutableListOf() }
+    }
+
+    private fun saveOfflineQueue(list: List<OfflineQueueEntry>) {
+        prefs.edit().putString("offline_queue_json", gson.toJson(list)).apply()
+        _ui.update { it.copy(pendingSyncCount = list.size) }
+    }
+
+    private fun enqueueOffline(entry: OfflineQueueEntry) {
+        val current = loadOfflineQueue()
+        current.add(entry)
+        saveOfflineQueue(current)
+    }
+
+    private fun flushOfflineQueueAndRefresh() {
+        val queue = loadOfflineQueue()
+        if (queue.isEmpty()) {
+            refreshWorkspace()
+            return
+        }
+        viewModelScope.launch {
+            var synced = 0
+            val remaining = mutableListOf<OfflineQueueEntry>()
+            val syncedClassIds = mutableSetOf<Pair<String, String>>()
+            for (item in queue) {
+                val res = when (item.kind) {
+                    "markStudent" -> apiClient.updateStudentStatus(
+                        classId = item.classId,
+                        studentId = item.studentId,
+                        status = runCatching { AttendanceStatus.valueOf(item.status) }.getOrDefault(AttendanceStatus.P),
+                        dateKey = item.dateKey,
+                        remark = item.remark,
+                        leaveReason = item.leaveReason
+                    )
+                    "batchMark" -> apiClient.batchMarkClass(
+                        classId = item.classId,
+                        status = runCatching { AttendanceStatus.valueOf(item.status) }.getOrDefault(AttendanceStatus.P),
+                        dateKey = item.dateKey
+                    )
+                    "submitClass" -> apiClient.submitClassAttendance(item.classId, item.dateKey)
+                    "submitLeave" -> apiClient.submitLeaveRequest(
+                        item.leaveType, item.fromDate, item.toDate, item.days, item.reason
+                    )
+                    "leaveStatus" -> apiClient.updateLeaveStatus(item.leaveId, item.status)
+                    else -> Result.success(Unit)
+                }
+                if (res.isSuccess) {
+                    synced++
+                    if (item.classId.isNotBlank() && item.dateKey.isNotBlank()) {
+                        syncedClassIds.add(item.dateKey to item.classId)
+                    }
+                } else {
+                    remaining.add(item)
+                }
+            }
+            for ((dateKey, classId) in syncedClassIds) {
+                val cls = _ui.value.classes.find { it.id == classId }
+                if (cls != null) {
+                    viewModelScope.launch {
+                        firestoreRepo.syncClassAttendance(dateKey, cls)
+                    }
+                }
+            }
+            saveOfflineQueue(remaining)
+            if (synced > 0) {
+                _ui.update { it.copy(toastMessage = "Back online: synced $synced offline changes to server & Firestore") }
+            }
+            refreshWorkspace()
+        }
+    }
+
+    private fun bindDeviceSession(userId: String) {
+        val prevUser = prefs.getString("active_user_id", null)
+        if (!prevUser.equals(userId, ignoreCase = true)) {
+            prefs.edit().remove("shown_bg_notif_ids").apply()
+        }
+        prefs.edit().putString("active_user_id", userId).apply()
+        viewModelScope.launch {
+            apiClient.registerDevice(deviceId)
+        }
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val req = PeriodicWorkRequestBuilder<MarkItNotificationWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(getApplication()).enqueueUniquePeriodicWork(
+            "markit_bg_notifications",
+            ExistingPeriodicWorkPolicy.UPDATE,
+            req
+        )
     }
 
     fun updateServerUrl(newUrl: String) {
@@ -95,7 +344,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         if (clean.isBlank()) return
         prefs.edit().putString("server_url", clean).apply()
         apiClient = MarkItApiClient(clean)
-        _ui.update { it.copy(serverUrl = clean, toastMessage = "Server URL updated") }
+        _ui.update { it.copy(serverUrl = clean, toastMessage = "Server address saved") }
         bootstrap()
     }
 
@@ -109,16 +358,26 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(toastMessage = null, errorMessage = null) }
     }
 
+    fun openLockedModule(item: LockedModuleItem) {
+        _ui.update { it.copy(lockedModuleModal = item) }
+    }
+
+    fun dismissLockedModule() {
+        _ui.update { it.copy(lockedModuleModal = null) }
+    }
+
     fun login(userId: String, password: String) {
         viewModelScope.launch {
             _ui.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = apiClient.login(userId, password)
+            val result = apiClient.login(userId, password, deviceId)
             if (result.isSuccess) {
-                val (token, _) = result.getOrThrow()
+                val (token, user) = result.getOrThrow()
                 prefs.edit().putString("auth_token", token).apply()
-                val ws = apiClient.fetchWorkspace(_ui.value.selectedDate)
+                bindDeviceSession(user.id)
+                val ws = apiClient.fetchWorkspace(_ui.value.selectedDate, _ui.value.selectedYear)
                 if (ws.isSuccess) {
                     val payload = ws.getOrThrow()
+                    saveCachedWorkspace(payload)
                     applyWorkspace(payload)
                     startLiveSync(token, payload.selectedDate)
                 }
@@ -137,13 +396,15 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
     fun setupAdmin(adminId: String, name: String, password: String) {
         viewModelScope.launch {
             _ui.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = apiClient.setupAdmin(adminId, name, password)
+            val result = apiClient.setupAdmin(adminId, name, password, deviceId)
             if (result.isSuccess) {
-                val (token, _) = result.getOrThrow()
+                val (token, user) = result.getOrThrow()
                 prefs.edit().putString("auth_token", token).apply()
-                val ws = apiClient.fetchWorkspace(_ui.value.selectedDate)
+                bindDeviceSession(user.id)
+                val ws = apiClient.fetchWorkspace(_ui.value.selectedDate, _ui.value.selectedYear)
                 if (ws.isSuccess) {
                     val payload = ws.getOrThrow()
+                    saveCachedWorkspace(payload)
                     applyWorkspace(payload)
                     startLiveSync(token, payload.selectedDate)
                 }
@@ -160,16 +421,29 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun logout() {
+        val prevDevice = deviceId
+        viewModelScope.launch {
+            apiClient.logout(prevDevice)
+            apiClient.unregisterDevice(prevDevice)
+        }
+        WorkManager.getInstance(getApplication()).cancelUniqueWork("markit_bg_notifications")
         apiClient.disconnectWebSocket()
         firestoreListener?.remove()
         firestoreListener = null
         apiClient.authToken = null
-        prefs.edit().remove("auth_token").apply()
+        prefs.edit()
+            .remove("auth_token")
+            .remove("active_user_id")
+            .remove("cached_workspace_json")
+            .remove("shown_bg_notif_ids")
+            .apply()
         _ui.update {
             MarkItUiState(
+                isSplashVisible = false,
                 isLoading = false,
                 darkTheme = it.darkTheme,
                 serverUrl = it.serverUrl,
+                isOffline = it.isOffline,
                 adminSetupRequired = it.adminSetupRequired
             )
         }
@@ -178,15 +452,28 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
     fun selectDate(dateKey: String) {
         _ui.update { it.copy(selectedDate = dateKey) }
         apiClient.sendWsDateUpdate(dateKey)
-        refreshWorkspace(dateKey)
+        refreshWorkspace(dateKey, _ui.value.selectedYear)
         attachFirestoreListener(dateKey)
     }
 
-    fun refreshWorkspace(dateKey: String = _ui.value.selectedDate) {
+    fun setSelectedYear(year: Int) {
+        _ui.update { it.copy(selectedYear = year) }
+        refreshWorkspace(_ui.value.selectedDate, year)
+    }
+
+    fun refreshWorkspace(
+        dateKey: String = _ui.value.selectedDate,
+        year: Int = _ui.value.selectedYear
+    ) {
         viewModelScope.launch {
-            val res = apiClient.fetchWorkspace(dateKey)
+            val res = apiClient.fetchWorkspace(dateKey, year)
             if (res.isSuccess) {
-                applyWorkspace(res.getOrThrow())
+                val payload = res.getOrThrow()
+                saveCachedWorkspace(payload)
+                applyWorkspace(payload)
+                _ui.update { it.copy(isOffline = false) }
+            } else if (!isNetworkCurrentlyAvailable()) {
+                _ui.update { it.copy(isOffline = true) }
             }
         }
     }
@@ -198,16 +485,23 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 selectedDate = p.selectedDate,
                 availableDates = p.availableDates.ifEmpty { listOf(p.selectedDate) },
                 dailyTrend = p.dailyTrend,
+                annualLeaveLimit = p.annualLeaveLimit,
+                yearAnalytics = p.yearAnalytics,
                 currentUser = p.user,
                 classes = p.classes,
+                classIncharges = p.classIncharges,
+                subjectClasses = p.subjectClasses,
                 leaveRequests = p.leaveRequests,
+                passwordResetRequests = p.passwordResetRequests,
                 teacherAllocations = p.teacherAllocations,
                 auditEvents = p.auditEvents,
                 watchlist = p.watchlist,
                 directory = p.directory,
                 notifications = p.notifications,
                 studentRecentDays = p.studentRecentDays,
-                studentSubjects = p.studentSubjects
+                studentSubjects = p.studentSubjects,
+                studentYearSummary = p.studentYearSummary,
+                studentLeaveQuota = p.studentLeaveQuota
             )
         }
     }
@@ -233,14 +527,12 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                                 title = alert.title,
                                 body = alert.body,
                                 isReminder = isReminder,
-                                tag = alert.tag ?: alert.id ?: "sync"
+                                tag = alert.tag ?: alert.id ?: "sync_${System.currentTimeMillis()}"
                             )
                             _ui.update { it.copy(toastMessage = "${alert.title}: ${alert.body}") }
                         }
-                    } else if (event.message.isNotBlank()) {
-                        _ui.update { it.copy(toastMessage = event.message) }
                     }
-                    refreshWorkspace(_ui.value.selectedDate)
+                    refreshWorkspace(_ui.value.selectedDate, _ui.value.selectedYear)
                 }
             }
         }
@@ -250,11 +542,11 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
     private fun attachFirestoreListener(dateKey: String) {
         firestoreListener?.remove()
         firestoreListener = firestoreRepo.listenDailyAttendance(dateKey) {
-            refreshWorkspace(dateKey)
+            refreshWorkspace(dateKey, _ui.value.selectedYear)
         }
     }
 
-    // Teacher Roll Call Actions
+    // Teacher Roll Call Actions (Supports Offline Queue!)
     fun openTeacherRollCall(classId: String) {
         _ui.update { it.copy(activeTeacherClassId = classId, teacherReviewStage = false) }
     }
@@ -275,7 +567,6 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         leaveReason: String? = null
     ) {
         val dateKey = _ui.value.selectedDate
-        // Optimistic update
         _ui.update { state ->
             state.copy(
                 classes = state.classes.map { c ->
@@ -289,8 +580,23 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 }
             )
         }
+        persistCurrentWorkspaceSnapshot()
         viewModelScope.launch {
-            apiClient.updateStudentStatus(classId, studentId, status, dateKey, remark, leaveReason)
+            val res = apiClient.updateStudentStatus(classId, studentId, status, dateKey, remark, leaveReason)
+            if (res.isFailure) {
+                enqueueOffline(
+                    OfflineQueueEntry(
+                        id = "q_${System.currentTimeMillis()}",
+                        kind = "markStudent",
+                        classId = classId,
+                        studentId = studentId,
+                        status = status.name,
+                        dateKey = dateKey,
+                        remark = remark,
+                        leaveReason = leaveReason
+                    )
+                )
+            }
         }
     }
 
@@ -304,8 +610,20 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 }
             )
         }
+        persistCurrentWorkspaceSnapshot()
         viewModelScope.launch {
-            apiClient.batchMarkClass(classId, status, dateKey)
+            val res = apiClient.batchMarkClass(classId, status, dateKey)
+            if (res.isFailure) {
+                enqueueOffline(
+                    OfflineQueueEntry(
+                        id = "q_${System.currentTimeMillis()}",
+                        kind = "batchMark",
+                        classId = classId,
+                        status = status.name,
+                        dateKey = dateKey
+                    )
+                )
+            }
         }
     }
 
@@ -320,12 +638,35 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         activeTeacherClassId = null,
                         teacherReviewStage = false,
-                        toastMessage = "Attendance submitted & Admin notified!"
+                        toastMessage = "Day-wise attendance submitted & Admin notified"
                     )
                 }
-                refreshWorkspace(dateKey)
+                refreshWorkspace(dateKey, _ui.value.selectedYear)
             } else {
-                _ui.update { it.copy(toastMessage = "Failed to submit attendance") }
+                enqueueOffline(
+                    OfflineQueueEntry(
+                        id = "q_${System.currentTimeMillis()}",
+                        kind = "submitClass",
+                        classId = classId,
+                        dateKey = dateKey
+                    )
+                )
+                _ui.update { state ->
+                    state.copy(
+                        activeTeacherClassId = null,
+                        teacherReviewStage = false,
+                        isOffline = true,
+                        classes = state.classes.map { if (it.id == classId) it.copy(status = "marked") else it },
+                        toastMessage = "Saved offline. Will auto-sync to Firestore & server when internet returns."
+                    )
+                }
+                persistCurrentWorkspaceSnapshot()
+                val updatedCls = _ui.value.classes.find { it.id == classId }
+                if (updatedCls != null) {
+                    viewModelScope.launch {
+                        firestoreRepo.syncClassAttendance(dateKey, updatedCls)
+                    }
+                }
             }
         }
     }
@@ -337,7 +678,8 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
             val res = apiClient.nudgeTeacher(classId, dateKey)
             _ui.update {
                 it.copy(
-                    toastMessage = if (res.isSuccess) "Push reminder sent to teacher" else "Reminder failed"
+                    toastMessage = if (res.isSuccess) "Reminder sent to Class Teacher"
+                    else "Reminder failed"
                 )
             }
         }
@@ -349,9 +691,138 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
             val res = apiClient.broadcastReminder(dateKey)
             _ui.update {
                 it.copy(
-                    toastMessage = if (res.isSuccess) "Broadcast reminder sent to all pending teachers"
+                    toastMessage = if (res.isSuccess) "Reminder sent to all pending Class Teachers"
                     else "Broadcast failed"
                 )
+            }
+        }
+    }
+
+    fun assignClassIncharge(gradeCode: String, teacherId: String) {
+        viewModelScope.launch {
+            val res = apiClient.assignClassIncharge(gradeCode, teacherId)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) "Class Teacher updated"
+                    else res.exceptionOrNull()?.message ?: "Could not save"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun createSubjectClass(
+        className: String,
+        subjectName: String,
+        teacherId: String,
+        schedule: String?,
+        room: String?
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.createSubjectClass(className, subjectName, teacherId, schedule, room)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) {
+                        val sc = res.getOrThrow()
+                        "${sc.subjectName} created for ${sc.className} (${sc.enrolledCount} students enrolled)"
+                    } else {
+                        res.exceptionOrNull()?.message ?: "Could not create subject"
+                    }
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun deleteSubjectClass(subjectId: String) {
+        viewModelScope.launch {
+            val res = apiClient.deleteSubjectClass(subjectId)
+            if (res.isSuccess) {
+                _ui.update { it.copy(toastMessage = "Subject removed") }
+                refreshWorkspace()
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Remove failed") }
+            }
+        }
+    }
+
+    fun setAnnualLeaveLimit(limit: Int) {
+        viewModelScope.launch {
+            val res = apiClient.setAnnualLeaveLimit(limit)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) "Yearly leave limit set to ${res.getOrThrow()} days/year"
+                    else res.exceptionOrNull()?.message ?: "Update failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun resolvePasswordReset(requestId: String, action: String, newPassword: String? = null) {
+        viewModelScope.launch {
+            val res = apiClient.resolvePasswordReset(requestId, action, newPassword)
+            _ui.update {
+                it.copy(
+                    toastMessage = res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Action failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun submitForgotPassword(userId: String, source: String, reason: String? = null) {
+        viewModelScope.launch {
+            val res = apiClient.submitForgotPassword(userId.trim(), source, reason)
+            _ui.update {
+                it.copy(
+                    forgotStatusMessage = if (res.isSuccess) {
+                        "Request sent to Admin! Once Admin approves, sign in with the new password."
+                    } else {
+                        res.exceptionOrNull()?.message ?: "Could not submit request"
+                    }
+                )
+            }
+        }
+    }
+
+    fun checkForgotStatus(userId: String) {
+        viewModelScope.launch {
+            val res = apiClient.checkForgotStatus(userId.trim())
+            _ui.update {
+                it.copy(
+                    forgotStatusMessage = res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Check failed"
+                )
+            }
+        }
+    }
+
+    fun clearForgotStatus() {
+        _ui.update { it.copy(forgotStatusMessage = null) }
+    }
+
+    fun updateProfile(
+        name: String? = null,
+        nickname: String? = null,
+        bio: String? = null,
+        subjectDetails: String? = null,
+        newPassword: String? = null
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.updateProfile(name, nickname, bio, subjectDetails, newPassword)
+            if (res.isSuccess) {
+                val updatedUser = res.getOrThrow()
+                _ui.update {
+                    it.copy(
+                        currentUser = updatedUser,
+                        toastMessage = if (!newPassword.isNullOrBlank())
+                            "Profile & new password saved! Old password is removed."
+                        else "Profile updated"
+                    )
+                }
+                refreshWorkspace()
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Profile update failed") }
             }
         }
     }
@@ -375,12 +846,12 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update {
                     it.copy(
                         latestIssuedCredential = issued,
-                        toastMessage = "Issued ${issued.id} (${issued.password})"
+                        toastMessage = "Added ${issued.id} (Password: ${issued.password})"
                     )
                 }
                 refreshWorkspace()
             } else {
-                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Provision failed") }
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not add user") }
             }
         }
     }
@@ -397,7 +868,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update {
                     it.copy(
                         latestIssuedCredential = cred,
-                        toastMessage = "Password issued for ${cred.id}"
+                        toastMessage = "Password set for ${cred.id}: ${cred.password}"
                     )
                 }
                 refreshWorkspace()
@@ -410,7 +881,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
     fun notifyWatchlistGuardian(studentId: String) {
         viewModelScope.launch {
             apiClient.notifyWatchlistGuardian(studentId)
-            _ui.update { it.copy(toastMessage = "Guardian alert dispatched for $studentId") }
+            _ui.update { it.copy(toastMessage = "Parent notice sent for $studentId") }
             refreshWorkspace()
         }
     }
@@ -421,10 +892,11 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         val txt = buildString {
             appendLine("MARKIT STUDENT ATTENDANCE CARD")
             appendLine("-----------------------------------")
-            appendLine("Name   : ${user.name}")
-            appendLine("ID     : ${user.id}")
-            appendLine("Class  : ${user.className ?: user.subtitle}")
-            appendLine("Rate   : ${if (total > 0) String.format(java.util.Locale.US, "%.1f%% (%dP / %dA / %dL)", rate, present, absent, leave) else "No sessions recorded"}")
+            appendLine("Name     : ${user.name}")
+            if (!user.nickname.isNullOrBlank()) appendLine("Nickname : ${user.nickname}")
+            appendLine("ID       : ${user.id}")
+            appendLine("Class    : ${user.className ?: user.subtitle}")
+            appendLine("Rate     : ${if (total > 0) String.format(java.util.Locale.US, "%.1f%% (%dP / %dA / %dL)", rate, present, absent, leave) else "No sessions recorded"}")
             appendLine("-----------------------------------")
         }
         shareCsvFile(
@@ -446,7 +918,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val csv = buildString {
-                    append('\uFEFF') // UTF-8 BOM for Microsoft Excel
+                    append('\uFEFF')
                     appendLine("Student ID,Student Name,Class,Assigned Password,Portal URL")
                     list.forEach { item ->
                         val safeName = item.name.replace("\"", "\"\"")
@@ -471,7 +943,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         val dateKey = _ui.value.selectedDate
         val csv = buildString {
             append('\uFEFF')
-            appendLine("Date,Section,Grade,Subject,Teacher,Status,Student ID,Student Name,Attendance,Leave Reason")
+            appendLine("Date,Section,Class,Class Teacher,Status,Student ID,Student Name,Attendance,Leave Reason")
             _ui.value.classes.forEach { cls ->
                 cls.students.forEach { stu ->
                     val statusLabel = when (stu.status) {
@@ -482,7 +954,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                     val reason = (stu.leaveReason ?: stu.remark ?: "").replace("\"", "\"\"")
                     val sName = stu.name.replace("\"", "\"\"")
                     appendLine(
-                        "$dateKey,${cls.code},${cls.gradeLabel},${cls.subject},${cls.teacherName},${cls.status},${stu.id},\"$sName\",$statusLabel,\"$reason\""
+                        "$dateKey,${cls.code},${cls.gradeLabel},${cls.teacherName},${cls.status},${stu.id},\"$sName\",$statusLabel,\"$reason\""
                     )
                 }
             }
@@ -540,16 +1012,30 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
     fun assignTeacherSections(teacherId: String, sectionCodes: List<String>) {
         viewModelScope.launch {
             apiClient.publishRosterChanges(teacherId, sectionCodes)
-            _ui.update { it.copy(toastMessage = "Published roster update to $teacherId") }
+            _ui.update { it.copy(toastMessage = "Updated teacher class list for $teacherId") }
             refreshWorkspace()
         }
     }
 
     fun updateLeaveStatus(id: String, status: String) {
         viewModelScope.launch {
-            apiClient.updateLeaveStatus(id, status)
-            _ui.update { it.copy(toastMessage = "Leave request $status") }
-            refreshWorkspace()
+            val res = apiClient.updateLeaveStatus(id, status)
+            if (res.isSuccess) {
+                val msg = if (status == "Approved") "Leave Accepted — Student auto-marked Present!"
+                else "Leave $status"
+                _ui.update { it.copy(toastMessage = msg) }
+                refreshWorkspace()
+            } else {
+                enqueueOffline(
+                    OfflineQueueEntry(
+                        id = "q_${System.currentTimeMillis()}",
+                        kind = "leaveStatus",
+                        leaveId = id,
+                        status = status
+                    )
+                )
+                _ui.update { it.copy(toastMessage = "Saved offline. Will sync once online.") }
+            }
         }
     }
 
@@ -569,17 +1055,45 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun markSingleNotificationRead(notificationId: String) {
+        viewModelScope.launch {
+            apiClient.markSingleNotificationRead(notificationId)
+            _ui.update { state ->
+                state.copy(
+                    notifications = state.notifications.map {
+                        if (it.id == notificationId) it.copy(read = true) else it
+                    }
+                )
+            }
+        }
+    }
+
     // Student Actions
     fun submitLeaveRequest(type: String, fromDate: String, toDate: String, days: Int, reason: String) {
         viewModelScope.launch {
             val res = apiClient.submitLeaveRequest(type, fromDate, toDate, days, reason)
-            _ui.update {
-                it.copy(
-                    toastMessage = if (res.isSuccess) "Leave request submitted to teacher & Admin"
-                    else "Leave submission failed"
-                )
+            if (res.isSuccess) {
+                _ui.update { it.copy(toastMessage = "Leave request sent to Class Teacher & Admin") }
+                refreshWorkspace()
+            } else {
+                val msg = res.exceptionOrNull()?.message ?: "Leave submission failed"
+                if (isNetworkCurrentlyAvailable()) {
+                    _ui.update { it.copy(toastMessage = msg) }
+                } else {
+                    enqueueOffline(
+                        OfflineQueueEntry(
+                            id = "q_${System.currentTimeMillis()}",
+                            kind = "submitLeave",
+                            leaveType = type,
+                            fromDate = fromDate,
+                            toDate = toDate,
+                            days = days,
+                            reason = reason
+                        )
+                    )
+                    _ui.update { it.copy(toastMessage = "Leave saved offline. Will send automatically when online.") }
+                }
             }
-            if (res.isSuccess) refreshWorkspace()
         }
     }
 
@@ -588,8 +1102,8 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
             val res = apiClient.changeOwnPassword(newPassword)
             _ui.update {
                 it.copy(
-                    toastMessage = if (res.isSuccess) "Portal password updated"
-                    else "Failed to update password"
+                    toastMessage = if (res.isSuccess) "Password updated. Old password removed."
+                    else res.exceptionOrNull()?.message ?: "Failed to update password"
                 )
             }
         }

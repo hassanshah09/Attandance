@@ -14,6 +14,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.markit.campus.model.*
+import com.markit.campus.ui.components.LockedModulesGrid
+import com.markit.campus.ui.components.ProfileEditorTab
 import com.markit.campus.ui.theme.*
 import com.markit.campus.viewmodel.MarkItUiState
 import com.markit.campus.viewmodel.MarkItViewModel
@@ -47,6 +49,8 @@ fun TeacherPortalScreen(
     }
 
     val context = LocalContext.current
+    val pendingLeaves = ui.leaveRequests.count { it.status == "Pending" }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -65,22 +69,36 @@ fun TeacherPortalScreen(
                     NavigationBarItem(
                         selected = selectedTab == 0,
                         onClick = { onTabChange(0) },
-                        icon = { Icon(Icons.Rounded.Schedule, contentDescription = "Classes") },
-                        label = { Text("Classes") },
+                        icon = { Icon(Icons.Rounded.Schedule, contentDescription = "Roll Call") },
+                        label = { Text("Roll Call", maxLines = 1) },
                         colors = navColors
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { onTabChange(1) },
-                        icon = { Icon(Icons.Rounded.Notifications, contentDescription = "Alerts") },
-                        label = { Text("Alerts (${ui.notifications.count { !it.read }})") },
+                        icon = { Icon(Icons.Rounded.EventNote, contentDescription = "Leaves") },
+                        label = { Text(if (pendingLeaves > 0) "Leaves ($pendingLeaves)" else "Leaves", maxLines = 1) },
                         colors = navColors
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { onTabChange(2) },
+                        icon = { Icon(Icons.Rounded.MenuBook, contentDescription = "Subjects") },
+                        label = { Text("Subjects", maxLines = 1) },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { onTabChange(3) },
+                        icon = { Icon(Icons.Rounded.Lock, contentDescription = "More") },
+                        label = { Text("More", maxLines = 1) },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { onTabChange(4) },
                         icon = { Icon(Icons.Rounded.Person, contentDescription = "Profile") },
-                        label = { Text("Profile") },
+                        label = { Text("Profile", maxLines = 1) },
                         colors = navColors
                     )
                 }
@@ -88,11 +106,13 @@ fun TeacherPortalScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            DateSelectorBar(
-                selectedDate = ui.selectedDate,
-                availableDates = ui.availableDates,
-                onSelectDate = { vm.selectDate(it) }
-            )
+            if (selectedTab == 0) {
+                DateSelectorBar(
+                    selectedDate = ui.selectedDate,
+                    availableDates = ui.availableDates,
+                    onSelectDate = { vm.selectDate(it) }
+                )
+            }
 
             when (selectedTab) {
                 0 -> {
@@ -109,11 +129,22 @@ fun TeacherPortalScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Assigned Classes (${myClasses.size})", style = MaterialTheme.typography.titleLarge)
+                                Column {
+                                    Text(
+                                        "My Class Attendance (${myClasses.size})",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "Day-wise attendance only for classes where you are Class Teacher.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 OutlinedButton(onClick = { vm.exportAttendanceExcel(context) }) {
                                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("CSV")
+                                    Text("Excel")
                                 }
                             }
                         }
@@ -121,7 +152,7 @@ fun TeacherPortalScreen(
                             item {
                                 Card(shape = RoundedCornerShape(16.dp)) {
                                     Text(
-                                        "No sections assigned yet. Ask Admin to assign sections to ${ui.currentUser.id}.",
+                                        "You are not assigned as Class Teacher for any class yet. Ask Admin under Class Teachers.",
                                         modifier = Modifier.padding(16.dp)
                                     )
                                 }
@@ -142,7 +173,7 @@ fun TeacherPortalScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("${cls.gradeLabel} · ${cls.subject}", fontWeight = FontWeight.Bold)
+                                            Text("${cls.gradeLabel} · Daily Roll Call", fontWeight = FontWeight.Bold)
                                             AssistChip(
                                                 onClick = {},
                                                 label = {
@@ -151,7 +182,7 @@ fun TeacherPortalScreen(
                                             )
                                         }
                                         Text(
-                                            "${cls.room} · ${cls.timeRange} · ${cls.totalStudents} students",
+                                            "${cls.room} · ${cls.totalStudents} active students",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -160,7 +191,7 @@ fun TeacherPortalScreen(
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(12.dp)
                                         ) {
-                                            Text(if (cls.status == "marked") "Edit Attendance (24h Window)" else "Start Roll Call")
+                                            Text(if (cls.status == "marked") "Edit Today's Attendance" else "Mark Attendance")
                                         }
                                     }
                                 }
@@ -169,54 +200,150 @@ fun TeacherPortalScreen(
                     }
                 }
 
-                1 -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                1 -> TeacherLeavesTab(ui, vm)
+
+                2 -> LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Column {
+                            Text("Subjects I Teach", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(
+                                "All active students of the class are automatically enrolled. Subjects do not use separate attendance.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (ui.subjectClasses.isEmpty()) {
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Admin Reminders & Alerts", style = MaterialTheme.typography.titleLarge)
-                                TextButton(onClick = { vm.markNotificationsRead() }) { Text("Mark Read") }
+                            Card(shape = RoundedCornerShape(14.dp)) {
+                                Text(
+                                    "No subjects assigned to you yet.",
+                                    modifier = Modifier.padding(16.dp),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
-                        if (ui.notifications.isEmpty()) {
-                            item {
-                                Card(shape = RoundedCornerShape(14.dp)) {
-                                    Text(
-                                        "No alerts yet. Admin reminders and roster updates appear here instantly.",
-                                        modifier = Modifier.padding(16.dp),
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            }
-                        } else {
-                            items(ui.notifications, key = { it.id }) { n ->
-                                Card(
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = CardDefaults.outlinedCardBorder()
-                                ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Text(n.title, fontWeight = FontWeight.Bold)
-                                        Text(n.message, style = MaterialTheme.typography.bodySmall)
-                                        Text(
-                                            n.createdAt,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                    } else {
+                        items(ui.subjectClasses, key = { it.id }) { sub ->
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = CardDefaults.outlinedCardBorder()
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("${sub.className} — ${sub.subjectName}", fontWeight = FontWeight.Bold)
+                                        AssistChip(onClick = {}, label = { Text("${sub.enrolledCount} Students") })
                                     }
+                                    Text(
+                                        "${sub.schedule} · ${sub.room}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                2 -> StudentProfileTab(ui, vm)
+                3 -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
+                    item { LockedModulesGrid(onOpenModule = { vm.openLockedModule(it) }) }
+                }
+
+                else -> LazyColumn(contentPadding = PaddingValues(0.dp)) {
+                    item { ProfileEditorTab(ui, vm) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeacherLeavesTab(ui: MarkItUiState, vm: MarkItViewModel) {
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Column {
+                Text("Student Leave Requests", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "When you Accept a leave, the student is automatically marked Present for those dates.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (ui.leaveRequests.isEmpty()) {
+            item {
+                Card(shape = RoundedCornerShape(14.dp)) {
+                    Text("No student leave requests right now.", modifier = Modifier.padding(16.dp))
+                }
+            }
+        } else {
+            items(ui.leaveRequests, key = { it.id }) { req ->
+                val pillColor = when (req.status) {
+                    "Approved" -> EmeraldSuccess
+                    "Rejected" -> CrimsonAlert
+                    else -> AmberWarning
+                }
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = CardDefaults.outlinedCardBorder()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${req.studentName} (${req.studentId}) · ${req.gradeSection}", fontWeight = FontWeight.Bold)
+                            Surface(shape = RoundedCornerShape(8.dp), color = pillColor.copy(alpha = 0.14f)) {
+                                Text(
+                                    text = when (req.status) {
+                                        "Approved" -> "Accepted"
+                                        "Rejected" -> "Declined"
+                                        else -> req.status
+                                    },
+                                    color = pillColor,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Text("${req.type} Leave · ${req.fromDate} → ${req.toDate} (${req.days}d): ${req.reason}", style = MaterialTheme.typography.bodySmall)
+                        if (req.annualUsedAfter != null && req.annualLimit != null) {
+                            Text(
+                                "Yearly Quota Used: ${req.annualUsedAfter} / ${req.annualLimit} days",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (req.status == "Pending") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { vm.updateLeaveStatus(req.id, "Approved") },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Accept")
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.updateLeaveStatus(req.id, "Rejected") },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonAlert),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Reject")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -250,7 +377,7 @@ private fun TeacherRollCallFlow(
             TopAppBar(
                 title = {
                     Column {
-                        Text("${cls.gradeLabel} · ${cls.subject}", style = MaterialTheme.typography.titleMedium)
+                        Text("${cls.gradeLabel} · Daily Roll Call", style = MaterialTheme.typography.titleMedium)
                         Text("Date: $selectedDate", style = MaterialTheme.typography.labelSmall)
                     }
                 },
@@ -276,7 +403,7 @@ private fun TeacherRollCallFlow(
                             modifier = Modifier.fillMaxWidth().height(50.dp),
                             shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text("Review & Submit Roll Call")
+                            Text("Review & Submit Attendance")
                         }
                     } else {
                         Button(
@@ -286,7 +413,7 @@ private fun TeacherRollCallFlow(
                         ) {
                             Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Submit Attendance & Notify Admin")
+                            Text("Submit & Notify Admin")
                         }
                     }
                 }
@@ -335,6 +462,12 @@ private fun TeacherRollCallFlow(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = AmberWarning
                                         )
+                                    } else if (!stu.remark.isNullOrBlank()) {
+                                        Text(
+                                            stu.remark,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EmeraldSuccess
+                                        )
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -369,7 +502,7 @@ private fun TeacherRollCallFlow(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item { Text("Final Roll Call Summary", style = MaterialTheme.typography.titleLarge) }
+                item { Text("Summary Before Saving", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         StatSummaryBox("Present", "$present", EmeraldSuccess, Modifier.weight(1f))
@@ -377,15 +510,8 @@ private fun TeacherRollCallFlow(
                         StatSummaryBox("Leave", "$leave", AmberWarning, Modifier.weight(1f))
                     }
                 }
-                item {
-                    Text(
-                        "Tapping Submit immediately syncs to Cloud Firestore and sends a real-time push alert to Admin/Principal.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
                 if (flagged.isNotEmpty()) {
-                    item { Text("Absent / Leave Exceptions (${flagged.size})", style = MaterialTheme.typography.titleMedium) }
+                    item { Text("Absent / Leave Students (${flagged.size})", style = MaterialTheme.typography.titleMedium) }
                     items(flagged, key = { it.id }) { stu ->
                         Card(
                             shape = RoundedCornerShape(12.dp),
@@ -456,7 +582,7 @@ private fun StatSummaryBox(
         border = CardDefaults.outlinedCardBorder()
     ) {
         Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(value, style = MaterialTheme.typography.headlineMedium, color = color)
+            Text(value, style = MaterialTheme.typography.headlineMedium, color = color, fontWeight = FontWeight.Bold)
             Text(label, style = MaterialTheme.typography.labelSmall)
         }
     }
