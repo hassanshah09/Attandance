@@ -56,6 +56,7 @@ export interface PortalState {
   routePath: string;
   isAuthenticated: boolean;
   adminSetupRequired: boolean;
+  forceLoginMode: boolean;
   isOnline: boolean;
   isSyncingOffline: boolean;
   offlineQueue: OfflineQueuedAction[];
@@ -453,7 +454,8 @@ function renderOfflineBanner(state: PortalState): string {
 
 export function renderLoginScreen(state: PortalState): string {
   const isAdminRoute = state.routePath.startsWith('/admin') || state.routePath.startsWith('/principal');
-  const title = state.adminSetupRequired
+  const showSetupForm = state.adminSetupRequired && !state.forceLoginMode;
+  const title = showSetupForm
     ? 'First-Time Admin Setup'
     : isAdminRoute
     ? 'Admin & Principal Login'
@@ -509,13 +511,13 @@ export function renderLoginScreen(state: PortalState): string {
             <div class="space-y-1.5">
               <div class="inline-flex items-center gap-2 text-xs font-semibold text-[#0a2463] dark:text-amber-400">
                 ${icon('lock', 'w-3.5 h-3.5')}
-                <span>${state.adminSetupRequired ? 'Initial Setup' : 'School Login'}</span>
+                <span>${showSetupForm ? 'Initial Setup' : 'School Login'}</span>
               </div>
               <h1 class="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">${title}</h1>
               <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 ${
-                  state.adminSetupRequired
-                    ? 'Create your Admin & Principal login to get started.'
+                  showSetupForm
+                    ? 'Fresh database detected — create your Admin & Principal account once to get started.'
                     : 'Enter your User ID and password to sign in.'
                 }
               </p>
@@ -531,7 +533,7 @@ export function renderLoginScreen(state: PortalState): string {
             }
 
             ${
-              state.adminSetupRequired
+              showSetupForm
                 ? `
               <form id="setup-admin-form" class="space-y-4">
                 <div>
@@ -554,6 +556,11 @@ export function renderLoginScreen(state: PortalState): string {
                 <button type="submit" ${state.busyAction === 'setup-admin' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-75 disabled:cursor-wait text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer">
                   ${busyBtnContent(state, 'setup-admin', 'Create Admin &amp; Start')}
                 </button>
+                <div class="pt-1 text-center">
+                  <button type="button" data-action="switch-to-login" class="text-xs font-semibold text-[#0a2463] dark:text-amber-400 hover:underline cursor-pointer">
+                    Teacher or Student? Sign In instead
+                  </button>
+                </div>
               </form>
             `
                 : `
@@ -577,6 +584,15 @@ export function renderLoginScreen(state: PortalState): string {
                 <button type="submit" ${state.busyAction === 'login' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-75 disabled:cursor-wait text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm">
                   ${busyBtnContent(state, 'login', `<span>Sign In</span>${icon('chevron-right', 'w-4 h-4 text-amber-400')}`)}
                 </button>
+                ${
+                  state.adminSetupRequired
+                    ? `<div class="pt-1 text-center">
+                        <button type="button" data-action="switch-to-setup" class="text-xs font-semibold text-[#0a2463] dark:text-amber-400 hover:underline cursor-pointer">
+                          First-time Admin? Create Admin Account
+                        </button>
+                      </div>`
+                    : ''
+                }
               </form>
             `
             }
@@ -1084,6 +1100,16 @@ export function renderAppShell(state: PortalState): string {
             >
               ${icon(state.theme === 'light' ? 'moon' : 'sun', 'w-4 h-4')}
               <span class="hidden md:inline">${state.theme === 'light' ? 'Dark' : 'Light'}</span>
+            </button>
+            <button
+              type="button"
+              data-action="logout"
+              title="Sign Out"
+              aria-label="Sign Out"
+              class="h-10 px-2.5 sm:px-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+            >
+              ${icon('logout', 'w-4 h-4')}
+              <span class="hidden sm:inline">Sign Out</span>
             </button>
           </div>
         </header>

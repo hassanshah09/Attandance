@@ -1,6 +1,6 @@
 # MarkIt Campus Attendance — Kotlin & Jetpack Compose Android App
 
-Native Android mobile app (Kotlin + Jetpack Compose + Material 3) pre-wired to your live MarkIt server (`https://ais-pre-25j2bgxog4xvjglfjiacdd-914463891408.asia-southeast1.run.app`) and Cloud Firestore database (`ai-studio-fe740588-d941-4f8a-8dcf-9b685892b1c9`).
+Native Android mobile app (Kotlin + Jetpack Compose + Material 3) pre-wired to your live MarkIt Cloudflare Workers server (`https://attandance.65912.workers.dev`) and Cloud Firestore database (`ai-studio-fe740588-d941-4f8a-8dcf-9b685892b1c9`).
 
 ## Run Directly on Your Mobile Phone (USB Debugging)
 1. Download or copy the `/mobile-android-kotlin` folder onto your computer (you can also download it as a ZIP directly from your live MarkIt web portal).

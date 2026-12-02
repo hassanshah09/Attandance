@@ -121,6 +121,7 @@ const state: PortalState = {
   routePath: window.location.pathname.toLowerCase(),
   isAuthenticated: false,
   adminSetupRequired: false,
+  forceLoginMode: false,
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
   isSyncingOffline: false,
   offlineQueue: loadOfflineQueue(),
@@ -686,6 +687,7 @@ async function handleSignOut() {
   state.loginPassword = '';
   state.loginError = null;
   state.showLoginPassword = false;
+  state.forceLoginMode = false;
   state.pushEnabled = false;
   await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
   await clearDeviceUserInServiceWorker();
@@ -1080,6 +1082,18 @@ function bindEvents() {
     } else if (act === 'toggle-login-password') {
       el.onclick = () => {
         state.showLoginPassword = !state.showLoginPassword;
+        render();
+      };
+    } else if (act === 'switch-to-login') {
+      el.onclick = () => {
+        state.forceLoginMode = true;
+        state.loginError = null;
+        render();
+      };
+    } else if (act === 'switch-to-setup') {
+      el.onclick = () => {
+        state.forceLoginMode = false;
+        state.loginError = null;
         render();
       };
     } else if (act === 'toggle-theme') {

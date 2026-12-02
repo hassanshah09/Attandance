@@ -20,16 +20,16 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Pre-configured to your live Cloud Run backend so real phones connect immediately
+        // Pre-configured to your live Cloudflare Workers backend so real phones connect immediately
         buildConfigField(
             "String",
             "MARKIT_BASE_URL",
-            "\"https://ais-pre-25j2bgxog4xvjglfjiacdd-914463891408.asia-southeast1.run.app\""
+            "\"https://attandance.65912.workers.dev\""
         )
         buildConfigField(
             "String",
             "MARKIT_DEV_URL",
-            "\"https://ais-dev-25j2bgxog4xvjglfjiacdd-914463891408.asia-southeast1.run.app\""
+            "\"https://attandance.65912.workers.dev\""
         )
         buildConfigField(
             "String",
