@@ -9,8 +9,8 @@ import {
 import {
   clearDeviceUserInServiceWorker,
   getNotificationPermissionState,
-  hasActivePushSubscription,
   registerNotificationServiceWorker,
+  requestPushPermission,
   subscribeToWebPush,
   syncDeviceUserToServiceWorker,
   triggerDeviceNotification,
@@ -170,7 +170,6 @@ const state: PortalState = {
   lockedModuleModal: null,
   mobileDrawerOpen: false,
   notifPanelOpen: false,
-  pushEnabled: false,
   forgotModalOpen: false,
   forgotStatusText: null,
   apiBaseUrl: getConfiguredApiBaseUrl(),
@@ -459,13 +458,53 @@ async function bindActiveDeviceUser(userId: string) {
       body: JSON.stringify({ deviceId: state.deviceId }),
     });
     if (getNotificationPermissionState() === 'granted') {
-      const subRes = await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-      state.pushEnabled = subRes.ok && (await hasActivePushSubscription());
-      render();
-    } else {
-      state.pushEnabled = false;
+      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
     }
   }
+}
+
+const STORAGE_NOTIF_PROMPTED_KEY = 'markit_notif_prompted';
+let notifPromptAttached = false;
+
+async function promptNotificationPermissionNow() {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission === 'granted') {
+    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
+    if (authToken && state.isOnline) {
+      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+    }
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
+    return;
+  }
+  const perm = await requestPushPermission();
+  if (perm !== 'default') {
+    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
+    if (perm === 'granted' && authToken && state.isOnline) {
+      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+    }
+  }
+}
+
+function setupFirstOpenNotificationPermissionPrompt() {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'default' || localStorage.getItem(STORAGE_NOTIF_PROMPTED_KEY)) {
+    return;
+  }
+  // Try immediately when website opens; if browser requires a tap/click gesture, ask on first interaction
+  void promptNotificationPermissionNow().then(() => {
+    if (Notification.permission === 'default' && !notifPromptAttached) {
+      notifPromptAttached = true;
+      const onFirstGesture = () => {
+        localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
+        void promptNotificationPermissionNow();
+      };
+      window.addEventListener('pointerdown', onFirstGesture, { once: true });
+      window.addEventListener('keydown', onFirstGesture, { once: true });
+    }
+  });
 }
 
 async function pollDeviceNotifications() {
@@ -688,7 +727,6 @@ async function handleSignOut() {
   state.loginError = null;
   state.showLoginPassword = false;
   state.forceLoginMode = false;
-  state.pushEnabled = false;
   await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
   await clearDeviceUserInServiceWorker();
   if (tokenToRevoke && navigator.onLine) {
@@ -1115,37 +1153,6 @@ function bindEvents() {
       el.onclick = () => {
         state.mobileDrawerOpen = false;
         render();
-      };
-    } else if (act === 'enable-push') {
-      el.onclick = async () => {
-        const res = await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-        if (res.ok && state.isAuthenticated) {
-          state.pushEnabled = await hasActivePushSubscription();
-          await bindActiveDeviceUser(state.currentUser.id);
-          await triggerDeviceNotification(
-            'Web Push Active',
-            `Live notifications are enabled for ${state.currentUser.name}.`,
-            'markit-push-enabled'
-          );
-          render();
-          showToast('Web Push notifications enabled on this device!');
-        } else {
-          showToast(res.error || `Notification status: ${res.permission}`);
-        }
-      };
-    } else if (act === 'test-push') {
-      el.onclick = async () => {
-        const res = await api('/api/push/test', { method: 'POST' });
-        if (res.ok && res.data?.sent > 0) {
-          showToast(`Web Push sent to ${res.data.sent} device(s)!`);
-        } else {
-          await triggerDeviceNotification(
-            'MarkIt Alert Check',
-            `Notifications are active for ${state.currentUser.name}.`,
-            `markit-test-${Date.now()}`
-          );
-          showToast('Local alert triggered (re-enable Push if blocked in browser).');
-        }
       };
     } else if (act === 'open-notif-panel') {
       el.onclick = () => {
@@ -1838,6 +1845,7 @@ async function bootstrap() {
   });
 
   void registerNotificationServiceWorker();
+  setupFirstOpenNotificationPermissionPrompt();
   render();
 
   const statusRes = await api('/api/auth/status');

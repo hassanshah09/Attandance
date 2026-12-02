@@ -105,7 +105,6 @@ export interface PortalState {
   lockedModuleModal: LockedModuleItem | null;
   mobileDrawerOpen: boolean;
   notifPanelOpen: boolean;
-  pushEnabled: boolean;
   forgotModalOpen: boolean;
   forgotStatusText: string | null;
   apiBaseUrl: string;
@@ -732,18 +731,6 @@ function renderNotificationDrawer(state: PortalState): string {
               </button>
             </div>
           </div>
-          <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-            <span class="font-medium ${state.pushEnabled ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-300'}">
-              ${state.pushEnabled ? 'Web Push Enabled on this device' : 'Enable Web Push for background alerts'}
-            </span>
-            <div class="flex items-center gap-1.5 shrink-0">
-              ${
-                state.pushEnabled
-                  ? `<button type="button" data-action="test-push" class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer">Test Push</button>`
-                  : `<button type="button" data-action="enable-push" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold whitespace-nowrap cursor-pointer">Enable Push</button>`
-              }
-            </div>
-          </div>
         </div>
         <div class="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
           ${
@@ -1065,19 +1052,6 @@ export function renderAppShell(state: PortalState): string {
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              data-action="enable-push"
-              title="Turn on Web Push Notifications"
-              class="h-10 px-3 rounded-xl border ${
-                state.pushEnabled
-                  ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-              } text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span class="${state.pushEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}">${icon('bell-ring', 'w-4 h-4')}</span>
-              <span class="hidden md:inline">${state.pushEnabled ? 'Push On' : 'Enable Alerts'}</span>
-            </button>
             <button
               type="button"
               data-action="open-notif-panel"

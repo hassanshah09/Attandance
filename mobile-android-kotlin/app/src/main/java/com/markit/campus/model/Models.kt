@@ -16,6 +16,7 @@ enum class AttendanceStatus {
 }
 
 const val DEFAULT_ANNUAL_LEAVE_LIMIT = 12
+const val DEFAULT_RELATIVE_PASSWORD = "academy123"
 
 data class GradeCatalogEntry(
     val index: Int,

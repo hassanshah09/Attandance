@@ -43,6 +43,8 @@ fun LoginScreen(
     var forgotId by remember { mutableStateOf("") }
     var forgotReason by remember { mutableStateOf("") }
     var serverInput by remember(ui.serverUrl) { mutableStateOf(ui.serverUrl) }
+    var forceLoginMode by remember { mutableStateOf(false) }
+    val showSetupForm = ui.adminSetupRequired && !forceLoginMode
 
     Box(
         modifier = Modifier
@@ -114,14 +116,14 @@ fun LoginScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = if (ui.adminSetupRequired) "Set Up Admin Account" else "Sign In to MarkIt",
+                        text = if (showSetupForm) "Set Up Admin Account" else "Sign In to MarkIt",
                         style = MaterialTheme.typography.headlineMedium,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (ui.adminSetupRequired)
-                            "Create your Admin account to manage teachers, students, and daily attendance."
+                        text = if (showSetupForm)
+                            "Create your Admin account once to manage teachers, students, and daily attendance."
                         else
                             "Enter your User ID and password to continue.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -142,7 +144,7 @@ fun LoginScreen(
                         }
                     }
 
-                    if (ui.adminSetupRequired) {
+                    if (showSetupForm) {
                         OutlinedTextField(
                             value = adminName,
                             onValueChange = { adminName = it },
@@ -157,7 +159,7 @@ fun LoginScreen(
                         value = userId,
                         onValueChange = { userId = it },
                         label = {
-                            Text(if (ui.adminSetupRequired) "Admin ID" else "User ID")
+                            Text(if (showSetupForm) "Admin ID" else "User ID")
                         },
                         leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null) },
                         singleLine = true,
@@ -186,13 +188,13 @@ fun LoginScreen(
 
                     Button(
                         onClick = {
-                            if (ui.adminSetupRequired) {
+                            if (showSetupForm) {
                                 onSetupAdmin(userId.ifBlank { "admin" }, adminName, password)
                             } else {
                                 onLogin(userId.trim(), password)
                             }
                         },
-                        enabled = !ui.isLoading && password.isNotBlank() && (ui.adminSetupRequired || userId.isNotBlank()),
+                        enabled = !ui.isLoading && password.isNotBlank() && (showSetupForm || userId.isNotBlank()),
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
@@ -204,23 +206,37 @@ fun LoginScreen(
                             )
                         } else {
                             Text(
-                                text = if (ui.adminSetupRequired) "Create Admin & Open" else "Sign In",
+                                text = if (showSetupForm) "Create Admin & Open" else "Sign In",
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
 
-                    if (!ui.adminSetupRequired) {
+                    if (!showSetupForm) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = if (ui.adminSetupRequired) Arrangement.SpaceBetween else Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (ui.adminSetupRequired) {
+                                TextButton(onClick = { forceLoginMode = false }) {
+                                    Text("Admin Setup")
+                                }
+                            }
                             TextButton(onClick = {
                                 forgotId = userId.trim()
                                 showForgotDialog = true
                             }) {
                                 Text("Forgot Password?")
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            TextButton(onClick = { forceLoginMode = true }) {
+                                Text("Teacher or Student? Sign In instead")
                             }
                         }
                     }
@@ -303,14 +319,9 @@ fun LoginScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
-                            selected = serverInput.contains("ais-pre-"),
+                            selected = serverInput.contains("workers.dev"),
                             onClick = { serverInput = com.markit.campus.BuildConfig.MARKIT_BASE_URL },
                             label = { Text("Live Cloud") }
-                        )
-                        FilterChip(
-                            selected = serverInput.contains("ais-dev-"),
-                            onClick = { serverInput = com.markit.campus.BuildConfig.MARKIT_DEV_URL },
-                            label = { Text("Dev Preview") }
                         )
                     }
                     OutlinedTextField(
