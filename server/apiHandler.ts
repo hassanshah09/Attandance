@@ -2,9 +2,16 @@ import crypto from 'node:crypto';
 import {
   type AttendanceStatus,
   getTodayDateKey,
+  type SchoolPlanType,
+  type SchoolTenant,
   type UserProfile,
   type UserRole,
 } from '../src/types/markit.ts';
+import {
+  getTenantBlockStatus,
+  type MarkItMultiTenantManager,
+  SUPERADMIN_SCHOOL_ID,
+} from './multiTenant.ts';
 import { MarkItStore, type PersistedSession, type StoredUserRecord } from './store.ts';
 import {
   generateVapidKeys,
@@ -20,13 +27,15 @@ export interface PushAlertPayload {
 }
 
 export interface ApiContext {
-  store: MarkItStore;
+  manager: MarkItMultiTenantManager;
   broadcastWorkspaceSync: (
+    schoolId: string,
     eventSummary?: { kind: string; message: string },
     pushAlert?: PushAlertPayload
   ) => void;
   scheduleBackgroundTask?: (promise: Promise<unknown>) => void;
-  onUserIdRedirects?: (redirectMap: Map<string, string>) => void;
+  onUserIdRedirects?: (schoolId: string, redirectMap: Map<string, string>) => void;
+  onSchoolLocked?: (schoolId: string, reason: string) => void;
   allowedOriginsEnv?: string;
   appUrlEnv?: string;
   requestOrigin?: string;
@@ -84,14 +93,38 @@ async function deliverWebPushForAlert(
   return { sent, failed, total: subs.length };
 }
 
-export function toUserProfile(u: StoredUserRecord): UserProfile {
+export function toUserProfile(u: StoredUserRecord, tenant?: SchoolTenant | null): UserProfile {
   const display = u.nickname || u.name;
   const parts = display.replace(/^(Sir|Ms\.|Mr\.|Ustadh)\s+/i, '').trim().split(/\s+/);
-  const initials = parts
-    .slice(0, 2)
-    .map((p) => p[0] || '')
-    .join('')
-    .toUpperCase();
+  const initials =
+    parts
+      .slice(0, 2)
+      .map((p) => p[0] || '')
+      .join('')
+      .toUpperCase() || 'MK';
+
+  if (u.role === 'superadmin') {
+    return {
+      id: u.id,
+      role: 'superadmin',
+      name: u.name,
+      nickname: u.nickname || 'Platform Owner',
+      bio: u.bio,
+      title: 'Super Admin · Multi-School Control',
+      subtitle: 'All Registered Schools & Access Licensing',
+      initials: initials || 'HS',
+      className: 'Platform Control',
+      sectionCode: 'SUPER',
+      campusCode: 'ALL',
+      campusName: 'MarkIt Multi-School Control',
+      schoolId: SUPERADMIN_SCHOOL_ID,
+      schoolName: 'MarkIt Multi-School Control',
+      schoolExpiresAt: null,
+    };
+  }
+
+  const schoolName = tenant?.name || 'MarkIt School Portal';
+  const schoolCode = tenant?.code || 'MK-01';
 
   return {
     id: u.id,
@@ -102,21 +135,24 @@ export function toUserProfile(u: StoredUserRecord): UserProfile {
     subjectDetails: u.subjectDetails,
     title:
       u.role === 'admin'
-        ? 'Admin & Principal'
+        ? `Principal · ${schoolName}`
         : u.role === 'teacher'
         ? `${u.subjectDetails || u.subject || 'Faculty'} Teacher`
         : `${u.className} · ${u.id}`,
     subtitle:
       u.role === 'admin'
-        ? 'Campus Administration'
+        ? `${schoolName} (${schoolCode})`
         : u.role === 'teacher'
-        ? `${u.subjectDetails || u.subject || 'Faculty'}`
-        : u.className,
+        ? `${schoolName} · ${u.subjectDetails || u.subject || 'Faculty'}`
+        : `${schoolName} · ${u.className}`,
     className: u.className,
     sectionCode: u.sectionCode,
-    initials: initials || 'MK',
-    campusCode: 'MK-01',
-    campusName: 'MarkIt School Portal',
+    initials,
+    campusCode: schoolCode,
+    campusName: schoolName,
+    schoolId: tenant?.id,
+    schoolName,
+    schoolExpiresAt: tenant?.expiresAt ?? null,
   };
 }
 
@@ -222,24 +258,73 @@ function extractBearerToken(req: Request): string | null {
   return header.slice(7).trim() || null;
 }
 
+type AuthenticatedContext =
+  | {
+      kind: 'superadmin';
+      session: PersistedSession;
+      userRecord: StoredUserRecord;
+      tenant: null;
+      store: null;
+    }
+  | {
+      kind: 'school';
+      session: PersistedSession;
+      userRecord: StoredUserRecord;
+      tenant: SchoolTenant;
+      store: MarkItStore;
+    };
+
 function authenticateRequest(
   req: Request,
-  store: MarkItStore,
+  manager: MarkItMultiTenantManager,
   corsHeaders: Record<string, string>
-): { session: PersistedSession; userRecord: StoredUserRecord } | Response {
+): AuthenticatedContext | Response {
   const token = extractBearerToken(req);
   if (!token) {
     return jsonResponse({ error: 'Authentication required' }, 401, corsHeaders);
   }
-  const session = store.getSession(token);
+  const session = manager.getSession(token);
   if (!session) {
     return jsonResponse({ error: 'Invalid or expired session' }, 401, corsHeaders);
   }
+
+  if (session.role === 'superadmin' || session.schoolId === SUPERADMIN_SCHOOL_ID) {
+    return {
+      kind: 'superadmin',
+      session,
+      userRecord: manager.getSuperAdminUserRecord(),
+      tenant: null,
+      store: null,
+    };
+  }
+
+  const tenant = manager.getSchoolById(session.schoolId || 'school-main');
+  if (!tenant) {
+    return jsonResponse({ error: 'School account no longer exists.' }, 401, corsHeaders);
+  }
+  const block = getTenantBlockStatus(tenant);
+  if (block.blocked) {
+    return jsonResponse(
+      {
+        error: block.reason || `Access locked for ${tenant.name}.`,
+        schoolLocked: true,
+        schoolName: tenant.name,
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const store = manager.getSchoolStore(tenant.id);
+  if (!store) {
+    return jsonResponse({ error: 'School database unavailable.' }, 401, corsHeaders);
+  }
+
   const userRecord = store.getUserById(session.userId);
   if (!userRecord) {
     return jsonResponse({ error: 'Account no longer exists' }, 401, corsHeaders);
   }
-  return { session, userRecord };
+  return { kind: 'school', session, userRecord, tenant, store };
 }
 
 function requireRole(
@@ -255,17 +340,21 @@ function requireRole(
 
 export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
   const {
-    store,
+    manager,
     onUserIdRedirects,
+    onSchoolLocked,
     allowedOriginsEnv,
     appUrlEnv,
     storageMode = 'node-json',
   } = ctx;
-  const broadcastWorkspaceSync = (
+
+  const broadcastForSchool = (
+    schoolId: string,
+    store: MarkItStore,
     eventSummary?: { kind: string; message: string },
     pushAlert?: PushAlertPayload
   ) => {
-    ctx.broadcastWorkspaceSync(eventSummary, pushAlert);
+    ctx.broadcastWorkspaceSync(schoolId, eventSummary, pushAlert);
     if (pushAlert) {
       const task = deliverWebPushForAlert(store, pushAlert).catch(() => undefined);
       if (ctx.scheduleBackgroundTask) {
@@ -273,6 +362,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       }
     }
   };
+
   const origin = req.headers.get('origin');
   const url = new URL(req.url);
   const cors = buildCorsHeaders(origin, allowedOriginsEnv, appUrlEnv, ctx.requestOrigin || url.origin);
@@ -290,7 +380,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         ok: true,
         dbReady: true,
         storage: storageMode,
-        adminSetupRequired: store.isAdminSetupRequired(),
+        adminSetupRequired: false,
+        multiTenant: true,
         time: new Date().toISOString(),
       },
       200,
@@ -299,85 +390,90 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'GET' && path === '/api/auth/status') {
-    return jsonResponse({ adminSetupRequired: store.isAdminSetupRequired() }, 200, cors);
-  }
-
-  if (method === 'POST' && path === '/api/auth/setup-admin') {
-    if (!store.isAdminSetupRequired()) {
-      return jsonResponse({ error: 'Admin account is already configured.' }, 403, cors);
-    }
-    const body = await readJsonBody<{
-      adminId?: string;
-      name?: string;
-      password?: string;
-      deviceId?: string;
-    }>(req);
-    const { adminId, name, password, deviceId } = body;
-    if (!password || typeof password !== 'string' || password.trim().length < 6) {
-      return jsonResponse({ error: 'Admin password must be at least 6 characters.' }, 400, cors);
-    }
-    const admin = store.setupInitialAdmin(password.trim(), adminId || 'admin', name, {
-      deferSave: true,
-    });
-    const token = crypto.randomBytes(32).toString('hex');
-    store.saveSession({
-      token,
-      userId: admin.id,
-      role: admin.role,
-      dateKey: getTodayDateKey(),
-      deviceId: typeof deviceId === 'string' ? deviceId.trim() : undefined,
-      createdAt: Date.now(),
-    });
-    return jsonResponse(
-      {
-        token,
-        user: toUserProfile(admin),
-        workspace: store.getWorkspaceForUser(admin, undefined, undefined, {
-          includeYearAnalytics: false,
-        }),
-      },
-      200,
-      cors
-    );
+    return jsonResponse({ adminSetupRequired: false, multiTenant: true }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/auth/login') {
     const body = await readJsonBody<{
       userId?: string;
       password?: string;
+      schoolId?: string;
       dateKey?: string;
       deviceId?: string;
     }>(req);
-    const { userId, password, dateKey, deviceId } = body;
+    const { userId, password, schoolId, dateKey, deviceId } = body;
     if (!userId || !password || typeof userId !== 'string' || typeof password !== 'string') {
       return jsonResponse({ error: 'User ID and password are required.' }, 400, cors);
     }
-    const user = store.authenticateUser(userId, password, { deferSave: true });
-    if (!user) {
-      const normalized = userId.trim().toLowerCase();
-      if ((normalized === 'admin' || normalized === 'principal') && store.isAdminSetupRequired()) {
-        return jsonResponse(
-          {
-            error: 'First-time setup required: create your Admin password to start.',
-            adminSetupRequired: true,
-          },
-          409,
-          cors
-        );
-      }
+
+    const result = manager.authenticateLogin({
+      userId,
+      password,
+      schoolId: typeof schoolId === 'string' && schoolId.trim() ? schoolId.trim() : undefined,
+    });
+
+    if (result.kind === 'invalid') {
       return jsonResponse(
         { error: 'Incorrect User ID or password. Check with Admin or tap Forgot Password.' },
         401,
         cors
       );
     }
+
+    if (result.kind === 'disambiguate') {
+      return jsonResponse(
+        {
+          error: 'This ID exists in multiple schools. Select your school below to sign in.',
+          requiresSchoolSelection: true,
+          matchingSchools: result.matchingSchools,
+        },
+        409,
+        cors
+      );
+    }
+
+    if (result.kind === 'blocked') {
+      return jsonResponse(
+        {
+          error: result.error,
+          schoolLocked: true,
+          schoolName: result.tenant.name,
+        },
+        403,
+        cors
+      );
+    }
+
     const token = crypto.randomBytes(32).toString('hex');
     const resolvedDate =
       dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : getTodayDateKey();
-    store.saveSession({
+
+    if (result.kind === 'superadmin') {
+      manager.saveSession({
+        token,
+        userId: 'Hassan',
+        role: 'superadmin',
+        schoolId: SUPERADMIN_SCHOOL_ID,
+        dateKey: resolvedDate,
+        deviceId: typeof deviceId === 'string' ? deviceId.trim() : undefined,
+        createdAt: Date.now(),
+      });
+      return jsonResponse(
+        {
+          token,
+          user: manager.toSuperAdminProfile(),
+          workspace: manager.getSuperAdminWorkspace(),
+        },
+        200,
+        cors
+      );
+    }
+
+    manager.saveSession({
       token,
-      userId: user.id,
-      role: user.role,
+      userId: result.user.id,
+      role: result.user.role,
+      schoolId: result.tenant.id,
       dateKey: resolvedDate,
       deviceId: typeof deviceId === 'string' ? deviceId.trim() : undefined,
       createdAt: Date.now(),
@@ -385,8 +481,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(
       {
         token,
-        user: toUserProfile(user),
-        workspace: store.getWorkspaceForUser(user, resolvedDate, undefined, {
+        user: manager.toSchoolUserProfile(result.user, result.tenant),
+        workspace: result.store.getWorkspaceForUser(result.user, resolvedDate, undefined, {
           includeYearAnalytics: false,
         }),
       },
@@ -396,21 +492,31 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/auth/logout') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     const body = await readJsonBody<{ deviceId?: string }>(req);
     if (body.deviceId && typeof body.deviceId === 'string') {
-      store.clearDeviceBinding(body.deviceId);
+      manager.clearDeviceBinding(body.deviceId);
     } else if (auth.session.deviceId) {
-      store.clearDeviceBinding(auth.session.deviceId);
+      manager.clearDeviceBinding(auth.session.deviceId);
     }
-    store.deleteSession(auth.session.token);
+    manager.deleteSession(auth.session.token);
     return jsonResponse({ ok: true }, 200, cors);
   }
 
   if (method === 'GET' && path === '/api/workspace') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind === 'superadmin') {
+      return jsonResponse(
+        {
+          user: manager.toSuperAdminProfile(),
+          workspace: manager.getSuperAdminWorkspace(),
+        },
+        200,
+        cors
+      );
+    }
     const qDate = url.searchParams.get('dateKey') || undefined;
     const qYearRaw = url.searchParams.get('year');
     const qYear = qYearRaw ? parseInt(qYearRaw, 10) : undefined;
@@ -420,11 +526,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         ? qDate
         : auth.session.dateKey || getTodayDateKey();
     auth.session.dateKey = resolvedDate;
-    store.updateSessionDate(auth.session.token, resolvedDate);
+    manager.updateSessionDate(auth.session.token, resolvedDate);
     return jsonResponse(
       {
-        user: toUserProfile(auth.userRecord),
-        workspace: store.getWorkspaceForUser(auth.userRecord, resolvedDate, resolvedYear, {
+        user: manager.toSchoolUserProfile(auth.userRecord, auth.tenant),
+        workspace: auth.store.getWorkspaceForUser(auth.userRecord, resolvedDate, resolvedYear, {
           includeYearAnalytics: false,
         }),
       },
@@ -433,15 +539,143 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     );
   }
 
-  if (method === 'POST' && path === '/api/auth/change-password') {
-    const auth = authenticateRequest(req, store, cors);
+  // ==================== SUPER ADMIN ROUTES ====================
+  if (method === 'GET' && path === '/api/superadmin/overview') {
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    return jsonResponse(manager.getSuperAdminOverview(), 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/schools') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      name?: string;
+      code?: string;
+      principalName?: string;
+      adminId?: string;
+      adminPassword?: string;
+      planType?: SchoolPlanType;
+      customDays?: number;
+      maxStudents?: number;
+      maxTeachers?: number;
+      seedMode?: 'empty' | 'demo';
+    }>(req);
+
+    const planType: SchoolPlanType =
+      body.planType && ['monthly', 'yearly', 'custom', 'lifetime'].includes(body.planType)
+        ? body.planType
+        : 'yearly';
+
+    const created = manager.createSchool({
+      name: String(body.name || ''),
+      code: typeof body.code === 'string' ? body.code : undefined,
+      principalName: String(body.principalName || ''),
+      adminId: String(body.adminId || ''),
+      adminPassword: String(body.adminPassword || ''),
+      planType,
+      customDays: typeof body.customDays === 'number' ? body.customDays : undefined,
+      maxStudents: typeof body.maxStudents === 'number' ? body.maxStudents : undefined,
+      maxTeachers: typeof body.maxTeachers === 'number' ? body.maxTeachers : undefined,
+      seedMode: body.seedMode === 'demo' ? 'demo' : 'empty',
+    });
+    if ('error' in created) {
+      return jsonResponse({ error: created.error }, 400, cors);
+    }
+    return jsonResponse(
+      {
+        school: created.school,
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
+  }
+
+  const superSchoolMatch = /^\/api\/superadmin\/schools\/([^/]+)$/.exec(path);
+  if (superSchoolMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const schoolId = decodeURIComponent(superSchoolMatch[1]);
+
+    if (method === 'PATCH') {
+      const body = await readJsonBody<{
+        name?: string;
+        code?: string;
+        principalName?: string;
+        adminId?: string;
+        adminPassword?: string;
+        isLocked?: boolean;
+        lockReason?: string;
+        planType?: SchoolPlanType;
+        customDays?: number;
+        extendDays?: number;
+      }>(req);
+
+      const updated = manager.updateSchool(schoolId, body);
+      if ('error' in updated) {
+        return jsonResponse({ error: updated.error }, 400, cors);
+      }
+      if (updated.school.isLocked) {
+        onSchoolLocked?.(
+          schoolId,
+          updated.school.lockReason || `Portal locked for ${updated.school.name}. Contact Super Admin.`
+        );
+      } else {
+        const schoolStore = manager.getSchoolStore(schoolId);
+        if (schoolStore) {
+          broadcastForSchool(schoolId, schoolStore, {
+            kind: 'school:updated',
+            message: `School settings updated by Super Admin`,
+          });
+        }
+      }
+      return jsonResponse(
+        {
+          school: updated.school,
+          overview: manager.getSuperAdminOverview(),
+        },
+        200,
+        cors
+      );
+    }
+
+    if (method === 'DELETE') {
+      const deleted = manager.deleteSchool(schoolId);
+      if ('error' in deleted) {
+        return jsonResponse({ error: deleted.error }, 400, cors);
+      }
+      onSchoolLocked?.(schoolId, 'School portal removed by Super Admin.');
+      return jsonResponse(
+        {
+          ok: true,
+          overview: manager.getSuperAdminOverview(),
+        },
+        200,
+        cors
+      );
+    }
+  }
+
+  // ==================== SCHOOL ACCOUNT / PROFILE ROUTES ====================
+  if (method === 'POST' && path === '/api/auth/change-password') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind === 'superadmin') {
+      return jsonResponse({ error: 'Super Admin password cannot be changed here.' }, 403, cors);
+    }
     const { newPassword } = await readJsonBody<{ newPassword?: string }>(req);
     if (!newPassword || typeof newPassword !== 'string' || newPassword.trim().length < 6) {
       return jsonResponse({ error: 'Password must be at least 6 characters.' }, 400, cors);
     }
-    store.changeOwnProfile(auth.userRecord.id, { newPassword: newPassword.trim() });
-    broadcastWorkspaceSync({
+    auth.store.changeOwnProfile(auth.userRecord.id, { newPassword: newPassword.trim() });
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'profile:updated',
       message: `${auth.userRecord.id} updated password`,
     });
@@ -449,8 +683,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/auth/update-profile') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind === 'superadmin') {
+      return jsonResponse({ error: 'Super Admin profile is managed at platform level.' }, 403, cors);
+    }
     const { name, nickname, bio, subjectDetails, newPassword } = await readJsonBody<{
       name?: string;
       nickname?: string;
@@ -468,7 +705,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'New password must be at least 6 characters.' }, 400, cors);
     }
 
-    const updated = store.changeOwnProfile(auth.userRecord.id, {
+    const updated = auth.store.changeOwnProfile(auth.userRecord.id, {
       name: cleanName && cleanName.length >= 2 ? cleanName : undefined,
       nickname: typeof nickname === 'string' ? nickname : undefined,
       bio: typeof bio === 'string' ? bio : undefined,
@@ -478,30 +715,55 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!updated) {
       return jsonResponse({ error: 'Account not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync({
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'profile:updated',
       message: `${updated.name} updated profile`,
     });
-    return jsonResponse({ ok: true, user: toUserProfile(updated) }, 200, cors);
+    return jsonResponse({ ok: true, user: toUserProfile(updated, auth.tenant) }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/auth/forgot-password') {
-    const { userId, source, reason } = await readJsonBody<{
+    const { userId, schoolId, source, reason } = await readJsonBody<{
       userId?: string;
+      schoolId?: string;
       source?: 'login_side' | 'inner_side';
       reason?: string;
     }>(req);
     if (!userId || typeof userId !== 'string' || !userId.trim()) {
       return jsonResponse({ error: 'Please enter your User ID.' }, 400, cors);
     }
+    const target = manager.resolveForgotPasswordTarget(
+      userId.trim(),
+      typeof schoolId === 'string' ? schoolId.trim() : undefined
+    );
+    if ('error' in target) {
+      return jsonResponse({ error: target.error }, 404, cors);
+    }
+    if ('disambiguate' in target) {
+      return jsonResponse(
+        {
+          error: 'Multiple schools have this User ID. Select your school first.',
+          requiresSchoolSelection: true,
+          matchingSchools: target.disambiguate,
+        },
+        409,
+        cors
+      );
+    }
+    const block = getTenantBlockStatus(target.tenant);
+    if (block.blocked) {
+      return jsonResponse({ error: block.reason, schoolLocked: true }, 403, cors);
+    }
     const resolvedSource = source === 'inner_side' ? 'inner_side' : 'login_side';
-    const result = store.submitForgotPasswordRequest(userId.trim(), resolvedSource, reason);
+    const result = target.store.submitForgotPasswordRequest(userId.trim(), resolvedSource, reason);
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 404, cors);
     }
     const sourceText =
       resolvedSource === 'login_side' ? 'From Login Screen' : 'From Inside App (Profile)';
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      target.tenant.id,
+      target.store,
       {
         kind: 'password_reset:requested',
         message: `${result.request.userName} (${result.request.userId}) requested password reset (${sourceText})`,
@@ -517,10 +779,15 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
 
   if (method === 'GET' && path === '/api/auth/forgot-status') {
     const userId = String(url.searchParams.get('userId') || '').trim();
+    const schoolId = String(url.searchParams.get('schoolId') || '').trim();
     if (!userId) {
       return jsonResponse({ error: 'userId query parameter is required.' }, 400, cors);
     }
-    const latest = store.getLatestResetRequestForUser(userId);
+    const target = manager.resolveForgotPasswordTarget(userId, schoolId || undefined);
+    if (!('ok' in target)) {
+      return jsonResponse({ found: false }, 200, cors);
+    }
+    const latest = target.store.getLatestResetRequestForUser(userId);
     if (!latest) {
       return jsonResponse({ found: false }, 200, cors);
     }
@@ -543,10 +810,48 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     );
   }
 
+  // ==================== ADMIN ROUTES (SCHOOL-SCOPED) ====================
+  if (method === 'POST' && path === '/api/admin/factory-reset') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') {
+      return jsonResponse({ error: 'Only a school Admin can reset school records.' }, 403, cors);
+    }
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { confirmText } = await readJsonBody<{ confirmText?: string }>(req);
+    if (!confirmText || confirmText.trim().toUpperCase() !== 'RESET') {
+      return jsonResponse(
+        { error: 'Please type RESET to confirm clearing all school records.' },
+        400,
+        cors
+      );
+    }
+    const resetSummary = auth.store.factoryReset(auth.userRecord.id);
+    manager.evictNonAdminSchoolSessions(auth.tenant.id, auth.store);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'campus:reset',
+      message: `${auth.tenant.name} reset to clean state by Admin.`,
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        ...resetSummary,
+        user: toUserProfile(auth.userRecord, auth.tenant),
+        workspace: auth.store.getWorkspaceForUser(auth.userRecord, undefined, undefined, {
+          includeYearAnalytics: false,
+        }),
+      },
+      200,
+      cors
+    );
+  }
+
   const resolveResetMatch = /^\/api\/admin\/password-resets\/([^/]+)\/resolve$/.exec(path);
   if (method === 'POST' && resolveResetMatch) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const requestId = decodeURIComponent(resolveResetMatch[1]);
@@ -560,7 +865,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (newPassword && newPassword.trim().length > 0 && newPassword.trim().length < 4) {
       return jsonResponse({ error: 'New password must be at least 4 characters.' }, 400, cors);
     }
-    const result = store.resolveForgotPasswordRequest(
+    const result = auth.store.resolveForgotPasswordRequest(
       requestId,
       action,
       auth.userRecord.id,
@@ -569,7 +874,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!result) {
       return jsonResponse({ error: 'Password reset request not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'password_reset:resolved',
         message: `Password reset ${result.request.status.toLowerCase()} for ${result.request.userId}`,
@@ -587,8 +894,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/admin/users') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { id, role, name, className, password, subject, guardianName, guardianContact } =
@@ -609,10 +917,28 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         cors
       );
     }
+    if (id.trim().toLowerCase() === 'hassan') {
+      return jsonResponse({ error: 'That User ID is reserved.' }, 400, cors);
+    }
+    const stats = auth.store.getStats();
+    if (role === 'student' && stats.studentCount >= auth.tenant.maxStudents) {
+      return jsonResponse(
+        { error: `School student capacity limit (${auth.tenant.maxStudents}) reached. Upgrade plan to add more students.` },
+        400,
+        cors
+      );
+    }
+    if (role === 'teacher' && stats.teacherCount >= auth.tenant.maxTeachers) {
+      return jsonResponse(
+        { error: `School teacher capacity limit (${auth.tenant.maxTeachers}) reached. Upgrade plan to add more teachers.` },
+        400,
+        cors
+      );
+    }
     if (password && password.trim().length > 0 && password.trim().length < 4) {
       return jsonResponse({ error: 'Password must be at least 4 characters.' }, 400, cors);
     }
-    const result = store.provisionOrUpdateUser({
+    const result = auth.store.provisionOrUpdateUser({
       id,
       role,
       name,
@@ -623,7 +949,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       guardianContact,
       actorId: auth.userRecord.id,
     });
-    broadcastWorkspaceSync({
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'directory:updated',
       message: `Credential provisioned for ${result.user.id}`,
     });
@@ -632,17 +958,18 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
 
   const resetUserPwdMatch = /^\/api\/admin\/users\/([^/]+)\/reset-password$/.exec(path);
   if (method === 'POST' && resetUserPwdMatch) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const targetId = decodeURIComponent(resetUserPwdMatch[1]);
     const { password } = await readJsonBody<{ password?: string }>(req);
-    const result = store.resetUserPassword(targetId, password, auth.userRecord.id);
+    const result = auth.store.resetUserPassword(targetId, password, auth.userRecord.id);
     if (!result) {
       return jsonResponse({ error: 'User ID not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync({
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'directory:updated',
       message: `Password issued for ${result.user.id}`,
     });
@@ -650,8 +977,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/admin/bulk-activate') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { className, reissueAll } = await readJsonBody<{
@@ -661,12 +989,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!className) {
       return jsonResponse({ error: 'className is required.' }, 400, cors);
     }
-    const issued = store.bulkActivateClassPasswords(
+    const issued = auth.store.bulkActivateClassPasswords(
       className,
       auth.userRecord.id,
       Boolean(reissueAll)
     );
-    broadcastWorkspaceSync({
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'directory:updated',
       message: `${issued.length} credentials issued in ${className}`,
     });
@@ -674,15 +1002,16 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/admin/promote-class') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { fromClassName } = await readJsonBody<{ fromClassName?: string }>(req);
     if (!fromClassName) {
       return jsonResponse({ error: 'Source class name is required.' }, 400, cors);
     }
-    const result = store.promoteClass(fromClassName, auth.userRecord.id);
+    const result = auth.store.promoteClass(fromClassName, auth.userRecord.id);
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 400, cors);
     }
@@ -690,11 +1019,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       const redirectMap = new Map(
         result.idRedirects.map((r) => [r.oldId.toLowerCase(), r.newId])
       );
-      store.redirectSessionUserIds(redirectMap);
-      onUserIdRedirects?.(redirectMap);
+      auth.store.redirectSessionUserIds(redirectMap);
+      manager.redirectSchoolSessionUserIds(auth.tenant.id, redirectMap);
+      onUserIdRedirects?.(auth.tenant.id, redirectMap);
     }
     const promotedIds = (result.idRedirects || []).map((r) => r.newId);
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'class:promoted',
         message: `${result.fromClassName} promoted to ${result.toClassName} (${result.promotedCount} students updated)`,
@@ -709,8 +1041,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && (path === '/api/admin/roster' || path === '/api/admin/allocations')) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { teacherId, sectionCodes } = await readJsonBody<{
@@ -720,11 +1053,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!teacherId || !Array.isArray(sectionCodes)) {
       return jsonResponse({ error: 'teacherId and sectionCodes array required.' }, 400, cors);
     }
-    const updated = store.publishTeacherRoster(teacherId, sectionCodes, auth.userRecord.id);
+    const updated = auth.store.publishTeacherRoster(teacherId, sectionCodes, auth.userRecord.id);
     if (!updated) {
       return jsonResponse({ error: 'Teacher allocation record not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       { kind: 'roster:updated', message: `Classes updated for ${updated.name}` },
       {
         title: 'Class Roster Updated',
@@ -736,8 +1071,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/admin/incharge') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { gradeCode, teacherId } = await readJsonBody<{
@@ -747,11 +1083,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!gradeCode || !teacherId) {
       return jsonResponse({ error: 'Class and teacherId are required.' }, 400, cors);
     }
-    const result = store.assignClassIncharge(gradeCode, teacherId, auth.userRecord.id);
+    const result = auth.store.assignClassIncharge(gradeCode, teacherId, auth.userRecord.id);
     if (!result) {
       return jsonResponse({ error: 'Class or teacher not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'incharge:updated',
         message: `${result.grade.name} Class Teacher set to ${result.teacher.name}`,
@@ -766,8 +1104,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/admin/subjects') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { id, className, subjectName, teacherId, schedule, room } = await readJsonBody<{
@@ -781,7 +1120,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!className || !subjectName || !teacherId) {
       return jsonResponse({ error: 'Class, subject name, and teacher are required.' }, 400, cors);
     }
-    const result = store.createOrUpdateSubjectClass({
+    const result = auth.store.createOrUpdateSubjectClass({
       id,
       className,
       subjectName,
@@ -793,7 +1132,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!result) {
       return jsonResponse({ error: 'Valid class and teacher are required.' }, 404, cors);
     }
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'subject:updated',
         message: `${result.item.className} · ${result.item.subjectName} (${result.enrolledCount} students)`,
@@ -809,31 +1150,37 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
 
   const deleteSubjectMatch = /^\/api\/admin\/subjects\/([^/]+)$/.exec(path);
   if (method === 'DELETE' && deleteSubjectMatch) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
-    const ok = store.deleteSubjectClass(decodeURIComponent(deleteSubjectMatch[1]), auth.userRecord.id);
+    const ok = auth.store.deleteSubjectClass(decodeURIComponent(deleteSubjectMatch[1]), auth.userRecord.id);
     if (!ok) {
       return jsonResponse({ error: 'Subject class not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync({ kind: 'subject:removed', message: 'Subject removed from schedule' });
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'subject:removed',
+      message: 'Subject removed from schedule',
+    });
     return jsonResponse({ ok: true }, 200, cors);
   }
 
   if (method === 'GET' && path === '/api/admin/analytics/year') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const yRaw = url.searchParams.get('year');
     const y = yRaw ? parseInt(yRaw, 10) : undefined;
-    return jsonResponse(store.getYearAnalytics(y && !Number.isNaN(y) ? y : undefined), 200, cors);
+    return jsonResponse(auth.store.getYearAnalytics(y && !Number.isNaN(y) ? y : undefined), 200, cors);
   }
 
   if (method === 'POST' && path === '/api/admin/leave-policy') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { annualLeaveLimit } = await readJsonBody<{ annualLeaveLimit?: number }>(req);
@@ -841,8 +1188,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!Number.isFinite(limitNum) || limitNum < 1 || limitNum > 60) {
       return jsonResponse({ error: 'Annual leave limit must be between 1 and 60 days.' }, 400, cors);
     }
-    const saved = store.setAnnualLeaveLimit(limitNum, auth.userRecord.id);
-    broadcastWorkspaceSync({
+    const saved = auth.store.setAnnualLeaveLimit(limitNum, auth.userRecord.id);
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'leave_policy:updated',
       message: `Annual leave limit updated to ${saved} days/year`,
     });
@@ -850,24 +1197,26 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'GET' && path === '/api/admin/db-backup') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
-    return jsonResponse(store.exportStateSnapshot(), 200, cors);
+    return jsonResponse(auth.store.exportStateSnapshot(), 200, cors);
   }
 
   if (method === 'POST' && path === '/api/admin/db-restore') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const body = await readJsonBody<unknown>(req);
-    const result = store.importStateSnapshot(body);
+    const result = auth.store.importStateSnapshot(body);
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 400, cors);
     }
-    broadcastWorkspaceSync({
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'db:restored',
       message: `Database restored (${result.usersCount} accounts synced)`,
     });
@@ -878,27 +1227,33 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     (method === 'PATCH' && /^\/api\/admin\/leaves\/([^/]+)$/.exec(path)) ||
     (method === 'POST' && /^\/api\/leaves\/([^/]+)\/status$/.exec(path));
   if (leaveStatusMatch) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin', 'teacher'], cors);
     if (roleErr) return roleErr;
     const leaveId = decodeURIComponent(leaveStatusMatch[1]);
-    const { status } = await readJsonBody<{
+    const { status, rejectReason } = await readJsonBody<{
       status?: 'Pending' | 'Approved' | 'Rejected' | 'Acknowledged';
+      rejectReason?: string;
     }>(req);
     if (!status || !['Pending', 'Approved', 'Rejected', 'Acknowledged'].includes(status)) {
       return jsonResponse({ error: 'Invalid status. Use Approved or Rejected.' }, 400, cors);
     }
-    const updated = store.updateLeaveStatus(
+    const updated = auth.store.updateLeaveStatus(
       leaveId,
       status,
       auth.userRecord.id,
-      auth.userRecord.name
+      auth.userRecord.name,
+      rejectReason
     );
     if (!updated) {
       return jsonResponse({ error: 'Leave request not found' }, 404, cors);
     }
-    broadcastWorkspaceSync(
+    const rejectionNote = rejectReason?.trim() || 'Annual leave limit or policy restriction';
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'leave:updated',
         message: `${updated.studentName} leave ${status === 'Approved' ? 'Accepted (Auto-Marked Present)' : status}`,
@@ -914,7 +1269,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
           status === 'Approved'
             ? `Your ${updated.type} leave (${updated.fromDate}) was Accepted and marked Present.`
             : status === 'Rejected'
-            ? `Your ${updated.type} leave (${updated.fromDate}) was Declined.`
+            ? `Your ${updated.type} leave (${updated.fromDate}) was Declined. Reason: ${rejectionNote}`
             : `Your ${updated.type} leave (${updated.fromDate}) was marked ${status}.`,
         targetUserIds: [updated.studentId],
       }
@@ -927,26 +1282,28 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     (/^\/api\/admin\/audit\/([^/]+)\/acknowledge$/.exec(path) ||
       /^\/api\/admin\/audits\/([^/]+)\/ack$/.exec(path));
   if (auditAckMatch) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
-    const evt = store.acknowledgeAudit(decodeURIComponent(auditAckMatch[1]));
+    const evt = auth.store.acknowledgeAudit(decodeURIComponent(auditAckMatch[1]));
     if (!evt) {
       return jsonResponse({ error: 'Activity event not found' }, 404, cors);
     }
-    broadcastWorkspaceSync();
+    broadcastForSchool(auth.tenant.id, auth.store);
     return jsonResponse({ auditEvent: evt }, 200, cors);
   }
 
   const nudgeMatch = method === 'POST' && /^\/api\/admin\/nudge\/([^/]+)$/.exec(path);
   if (nudgeMatch) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { dateKey } = await readJsonBody<{ dateKey?: string }>(req);
-    const result = store.nudgeTeacher(
+    const result = auth.store.nudgeTeacher(
       decodeURIComponent(nudgeMatch[1]),
       auth.userRecord.id,
       dateKey
@@ -954,7 +1311,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!result) {
       return jsonResponse({ error: 'Class not found' }, 404, cors);
     }
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'reminder:sent',
         message: `Reminder alert pushed to ${result.cls.teacherName} (${result.cls.gradeLabel})`,
@@ -969,14 +1328,17 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/admin/broadcast') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
     const { dateKey } = await readJsonBody<{ dateKey?: string }>(req);
-    const result = store.broadcastReminder(auth.userRecord.id, dateKey);
+    const result = auth.store.broadcastReminder(auth.userRecord.id, dateKey);
     const targetTeachers = Array.from(new Set(result.notifications.map((n) => n.targetUserId)));
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'broadcast:sent',
         message: `Admin reminder pushed to ${targetTeachers.length} pending teacher(s) at ${result.time}`,
@@ -999,24 +1361,39 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   const watchlistNotifyMatch =
     method === 'POST' && /^\/api\/admin\/watchlist\/([^/]+)\/notify$/.exec(path);
   if (watchlistNotifyMatch) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
-    const w = store.notifyGuardian(decodeURIComponent(watchlistNotifyMatch[1]));
+    const w = auth.store.notifyGuardian(decodeURIComponent(watchlistNotifyMatch[1]));
     if (!w) {
       return jsonResponse({ error: 'Watchlist student not found' }, 404, cors);
     }
-    broadcastWorkspaceSync();
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'watchlist:notified',
+        message: `Guardian notified for ${w.name} (${w.id})`,
+      },
+      {
+        title: 'Absence Notice',
+        body: `You were marked Absent today. Parent / Guardian has been notified.`,
+        targetUserIds: [w.id],
+      }
+    );
     return jsonResponse({ watchlistStudent: w }, 200, cors);
   }
 
+  // ==================== TEACHER & STUDENT ROUTES ====================
   if (
     method === 'POST' &&
     (path === '/api/teacher/attendance/live' || path === '/api/teacher/attendance/student')
   ) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
     if (roleErr) return roleErr;
     const { classId, studentId, status, remark, leaveReason, dateKey } = await readJsonBody<{
@@ -1034,7 +1411,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         cors
       );
     }
-    const result = store.updateLiveAttendance({
+    const result = auth.store.updateLiveAttendance({
       classId,
       studentId,
       status,
@@ -1047,7 +1424,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!result) {
       return jsonResponse({ error: 'Class or student not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync({
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'attendance:live',
       message: `${result.cls.gradeLabel} (${result.dateKey}): ${auth.userRecord.name} updated attendance`,
     });
@@ -1055,8 +1432,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/teacher/attendance/batch') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
     if (roleErr) return roleErr;
     const { classId, status, dateKey } = await readJsonBody<{
@@ -1067,7 +1445,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!classId || !status || !['P', 'A', 'L'].includes(status)) {
       return jsonResponse({ error: 'classId and valid P/A/L status are required.' }, 400, cors);
     }
-    const result = store.batchMarkAttendance({
+    const result = auth.store.batchMarkAttendance({
       classId,
       status,
       dateKey,
@@ -1077,7 +1455,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!result) {
       return jsonResponse({ error: 'Class not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync({
+    broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'attendance:batch',
       message: `${result.cls.gradeLabel} (${result.dateKey}) batch marked ${status}`,
     });
@@ -1085,15 +1463,16 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/teacher/attendance/submit') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
     if (roleErr) return roleErr;
     const { classId, dateKey } = await readJsonBody<{ classId?: string; dateKey?: string }>(req);
     if (!classId) {
       return jsonResponse({ error: 'classId is required.' }, 400, cors);
     }
-    const result = store.submitClassAttendance({
+    const result = auth.store.submitClassAttendance({
       classId,
       dateKey,
       actorId: auth.userRecord.id,
@@ -1102,7 +1481,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!result) {
       return jsonResponse({ error: 'Class not found.' }, 404, cors);
     }
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'attendance:submitted',
         message: `${result.cls.gradeLabel} (${result.dateKey}) attendance submitted & synced live`,
@@ -1125,8 +1506,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/student/leaves') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['student', 'admin'], cors);
     if (roleErr) return roleErr;
     const { type, fromDate, toDate, days, reason, attachmentName } = await readJsonBody<{
@@ -1140,7 +1522,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!type || !fromDate || !toDate || !reason) {
       return jsonResponse({ error: 'Leave type, dates, and reason are required.' }, 400, cors);
     }
-    const result = store.submitStudentLeave(auth.userRecord, {
+    const result = auth.store.submitStudentLeave(auth.userRecord, {
       type,
       fromDate,
       toDate,
@@ -1152,7 +1534,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: result.error }, 400, cors);
     }
     const notifyIds = result.inchargeTeacherId ? [result.inchargeTeacherId] : [];
-    broadcastWorkspaceSync(
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
       {
         kind: 'leave:submitted',
         message: `New leave request from ${auth.userRecord.name} (${auth.userRecord.id})`,
@@ -1168,19 +1552,21 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/notifications/read') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
-    store.markNotificationsRead(auth.userRecord.id, auth.userRecord.role === 'admin');
-    broadcastWorkspaceSync();
+    if (auth.kind === 'superadmin') return jsonResponse({ ok: true }, 200, cors);
+    auth.store.markNotificationsRead(auth.userRecord.id, auth.userRecord.role === 'admin');
+    broadcastForSchool(auth.tenant.id, auth.store);
     return jsonResponse({ ok: true }, 200, cors);
   }
 
   const singleNotifReadMatch =
     method === 'POST' && /^\/api\/notifications\/([^/]+)\/read$/.exec(path);
   if (singleNotifReadMatch) {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
-    const updated = store.markSingleNotificationRead(
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Not found' }, 404, cors);
+    const updated = auth.store.markSingleNotificationRead(
       auth.userRecord.id,
       auth.userRecord.role === 'admin',
       decodeURIComponent(singleNotifReadMatch[1])
@@ -1188,25 +1574,27 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!updated) {
       return jsonResponse({ error: 'Notification not found' }, 404, cors);
     }
-    broadcastWorkspaceSync();
+    broadcastForSchool(auth.tenant.id, auth.store);
     return jsonResponse({ ok: true, notification: updated }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/device/register') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     const { deviceId } = await readJsonBody<{ deviceId?: string }>(req);
     if (!deviceId || typeof deviceId !== 'string' || !deviceId.trim()) {
       return jsonResponse({ error: 'deviceId is required.' }, 400, cors);
     }
-    store.registerDeviceUser(deviceId, auth.userRecord.id);
+    if (auth.kind === 'school') {
+      manager.registerDeviceUser(deviceId, auth.userRecord.id, auth.tenant.id);
+    }
     return jsonResponse({ ok: true, activeUserId: auth.userRecord.id }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/device/unregister') {
     const { deviceId } = await readJsonBody<{ deviceId?: string }>(req);
     if (deviceId && typeof deviceId === 'string') {
-      store.clearDeviceBinding(deviceId);
+      manager.clearDeviceBinding(deviceId);
     }
     return jsonResponse({ ok: true }, 200, cors);
   }
@@ -1217,17 +1605,22 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!deviceId || !userId) {
       return jsonResponse({ error: 'deviceId and userId are required.' }, 400, cors);
     }
-    return jsonResponse(store.getDeviceNotifications(deviceId, userId), 200, cors);
+    return jsonResponse(manager.getDeviceNotifications(deviceId, userId), 200, cors);
   }
 
   if (method === 'GET' && path === '/api/push/vapid-key') {
-    const keys = await ensureVapidKeys(store);
+    const primaryStore = manager.getSchoolStore('school-main');
+    if (!primaryStore) {
+      return jsonResponse({ error: 'Push store unavailable' }, 500, cors);
+    }
+    const keys = await ensureVapidKeys(primaryStore);
     return jsonResponse({ publicKey: keys.publicKey }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/push/subscribe') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ ok: true }, 200, cors);
     const body = await readJsonBody<{
       deviceId?: string;
       subscription?: {
@@ -1249,7 +1642,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     ) {
       return jsonResponse({ error: 'Valid HTTPS push subscription is required.' }, 400, cors);
     }
-    store.savePushSubscription({
+    auth.store.savePushSubscription({
       endpoint,
       keys: { p256dh, auth: authKey },
       userId: auth.userRecord.id,
@@ -1260,17 +1653,23 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
 
   if (method === 'POST' && path === '/api/push/unsubscribe') {
     const body = await readJsonBody<{ endpoint?: string; deviceId?: string }>(req);
-    store.removePushSubscription({
-      endpoint: typeof body.endpoint === 'string' ? body.endpoint : undefined,
-      deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
-    });
+    for (const s of manager.getSchools()) {
+      const store = manager.getSchoolStore(s.id);
+      store?.removePushSubscription({
+        endpoint: typeof body.endpoint === 'string' ? body.endpoint : undefined,
+        deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
+      });
+    }
     return jsonResponse({ ok: true }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/push/test') {
-    const auth = authenticateRequest(req, store, cors);
+    const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
-    const result = await deliverWebPushForAlert(store, {
+    if (auth.kind !== 'school') {
+      return jsonResponse({ ok: true, sent: 0, failed: 0, total: 0 }, 200, cors);
+    }
+    const result = await deliverWebPushForAlert(auth.store, {
       title: 'MarkIt Push Active',
       body: `Web Push alerts are enabled for ${auth.userRecord.name} (${auth.userRecord.id}).`,
       targetUserIds: [auth.userRecord.id],

@@ -73,6 +73,7 @@ export interface PersistedSession {
   token: string;
   userId: string;
   role: UserRole;
+  schoolId?: string;
   dateKey?: string;
   deviceId?: string;
   createdAt: number;
@@ -86,6 +87,9 @@ export interface DeviceBinding {
 
 export interface StoreState {
   adminSetupDone: boolean;
+  schoolId?: string;
+  factoryResetDone?: boolean;
+  allowCatalogLazySeed?: boolean;
   users: StoredUserRecord[];
   classes: ClassSection[];
   attendanceByDate: Record<string, ClassSection[]>;
@@ -110,11 +114,23 @@ export interface StorePersistence {
   saveRaw(json: string): void;
   loadSessionsRaw?(): string | null;
   saveSessionsRaw?(json: string): void;
+  loadKey?(key: string): string | null;
+  saveKey?(key: string, json: string): void;
+  deleteKey?(key: string): void;
+}
+
+export interface InitialAdminConfig {
+  adminId?: string;
+  principalName?: string;
+  passwordHash?: string | null;
 }
 
 export interface MarkItStoreOptions {
   persistence?: StorePersistence;
   adminPasscode?: string;
+  seedMode?: 'demo' | 'empty';
+  schoolId?: string;
+  initialAdmin?: InitialAdminConfig;
 }
 
 const PAKISTANI_STUDENT_FIRST = [
@@ -630,12 +646,85 @@ function buildSeededHistoricalAttendance(baseClasses: ClassSection[], todayKey: 
   return map;
 }
 
-function createDefaultStore(): StoreState {
+function createEmptyClasses(): ClassSection[] {
+  return GRADE_CATALOG.map((g, idx) => ({
+    id: `cls-${g.code.toLowerCase()}`,
+    code: g.code,
+    gradeGroup: idx >= 10 ? 'g10' : idx >= 9 ? 'g9' : 'g8',
+    gradeLabel: g.name,
+    sectionLabel: `${g.name} · Daily Class Attendance`,
+    subject: 'Daily Attendance',
+    room: `Room ${101 + idx}`,
+    period: 'Morning Roll Call',
+    timeRange: '08:00 – 08:30',
+    teacherId: '',
+    teacherName: 'Unassigned',
+    teacherCode: 'UNASSIGNED',
+    totalStudents: 0,
+    status: 'pending',
+    lateCount: 0,
+    students: [],
+  }));
+}
+
+function makeAdminRecord(initialAdmin?: InitialAdminConfig): StoredUserRecord {
+  const adminId = initialAdmin?.adminId?.trim() || 'admin';
+  const principalName = initialAdmin?.principalName?.trim() || 'Tariq Mahmood';
+  const unifiedAliases = adminId.toLowerCase() === 'admin' ? ['principal'] : [];
+  return {
+    id: adminId,
+    role: 'admin',
+    name: principalName,
+    nickname: 'Principal',
+    bio: 'Campus Administrator & Principal overseeing daily attendance, class incharges, and academic operations.',
+    className: 'Administration',
+    sectionCode: 'ALL',
+    passwordHash: initialAdmin?.passwordHash ?? null,
+    visiblePassword: null,
+    isActive: true,
+    previousIds: unifiedAliases,
+  };
+}
+
+function createEmptyStore(initialAdmin?: InitialAdminConfig, schoolId?: string): StoreState {
+  const baseClasses = createEmptyClasses();
+  const todayKey = getTodayDateKey();
+  return {
+    adminSetupDone: Boolean(initialAdmin?.passwordHash),
+    schoolId,
+    factoryResetDone: true,
+    allowCatalogLazySeed: false,
+    users: [makeAdminRecord(initialAdmin)],
+    classes: baseClasses,
+    attendanceByDate: { [todayKey]: cloneClassesForDate(baseClasses, todayKey) },
+    teacherAllocations: [],
+    subjectClasses: [],
+    leaveRequests: [],
+    auditEvents: [],
+    watchlist: [],
+    notifications: [],
+    passwordResetRequests: [],
+    sessions: {},
+    deviceBindings: {},
+    pushSubscriptions: [],
+    annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
+    broadcastSentAt: null,
+    migratedAcademy123: true,
+  };
+}
+
+function createDefaultStore(initialAdmin?: InitialAdminConfig, schoolId?: string): StoreState {
   const users = makeInitialUsers();
+  if (initialAdmin) {
+    users[0] = makeAdminRecord(initialAdmin);
+  }
   const baseClasses = makeInitialClasses(users);
   const todayKey = getTodayDateKey();
   return {
-    adminSetupDone: false,
+    adminSetupDone: Boolean(initialAdmin?.passwordHash),
+    schoolId,
+    factoryResetDone: false,
+    allowCatalogLazySeed: true,
     users,
     classes: baseClasses,
     attendanceByDate: buildSeededHistoricalAttendance(baseClasses, todayKey),
@@ -675,45 +764,53 @@ export class MarkItStore {
       try {
         const parsed = JSON.parse(raw) as Partial<StoreState>;
         const todayKey = getTodayDateKey();
+        const isResetOrFresh =
+          Boolean(parsed.factoryResetDone) || parsed.allowCatalogLazySeed === false;
 
         const loadedUsers =
-          Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : makeInitialUsers();
+          Array.isArray(parsed.users) && parsed.users.length > 0
+            ? parsed.users
+            : isResetOrFresh
+            ? [makeAdminRecord(options.initialAdmin)]
+            : makeInitialUsers();
         let upgraded = false;
 
-        // Ensure all 13 faculty profiles exist and upgrade generic names to formal Pakistani names
-        for (const fac of PAKISTANI_FACULTY_PROFILES) {
-          const existingFac = loadedUsers.find((u) => u.id.toLowerCase() === fac.id.toLowerCase());
-          if (!existingFac) {
-            loadedUsers.push({
-              id: fac.id,
-              role: 'teacher',
-              name: fac.name,
-              className: 'Faculty',
-              sectionCode: fac.gradeCode,
-              subject: fac.subject,
-              subjectDetails: fac.subjectDetails,
-              bio: fac.bio,
-              passwordHash: getDefaultPrehash(),
-              visiblePassword: DEFAULT_RELATIVE_PASSWORD,
-              isActive: true,
-            });
-            upgraded = true;
-          } else {
-            if (/^Faculty Member \d+$/i.test(existingFac.name)) {
-              existingFac.name = fac.name;
+        if (!isResetOrFresh) {
+          // Ensure all 13 faculty profiles exist and upgrade generic names to formal Pakistani names
+          for (const fac of PAKISTANI_FACULTY_PROFILES) {
+            const existingFac = loadedUsers.find((u) => u.id.toLowerCase() === fac.id.toLowerCase());
+            if (!existingFac) {
+              loadedUsers.push({
+                id: fac.id,
+                role: 'teacher',
+                name: fac.name,
+                className: 'Faculty',
+                sectionCode: fac.gradeCode,
+                subject: fac.subject,
+                subjectDetails: fac.subjectDetails,
+                bio: fac.bio,
+                passwordHash: getDefaultPrehash(),
+                visiblePassword: DEFAULT_RELATIVE_PASSWORD,
+                isActive: true,
+              });
               upgraded = true;
-            }
-            if (!existingFac.bio) {
-              existingFac.bio = fac.bio;
-              upgraded = true;
-            }
-            if (!existingFac.subjectDetails) {
-              existingFac.subjectDetails = fac.subjectDetails;
-              upgraded = true;
-            }
-            if (existingFac.isActive === undefined) {
-              existingFac.isActive = true;
-              upgraded = true;
+            } else {
+              if (/^Faculty Member \d+$/i.test(existingFac.name)) {
+                existingFac.name = fac.name;
+                upgraded = true;
+              }
+              if (!existingFac.bio) {
+                existingFac.bio = fac.bio;
+                upgraded = true;
+              }
+              if (!existingFac.subjectDetails) {
+                existingFac.subjectDetails = fac.subjectDetails;
+                upgraded = true;
+              }
+              if (existingFac.isActive === undefined) {
+                existingFac.isActive = true;
+                upgraded = true;
+              }
             }
           }
         }
@@ -755,35 +852,49 @@ export class MarkItStore {
         const baseClasses =
           Array.isArray(parsed.classes) && parsed.classes.length > 0
             ? parsed.classes
+            : isResetOrFresh
+            ? createEmptyClasses()
             : makeInitialClasses(loadedUsers);
         const rawAttendanceByDate =
           parsed.attendanceByDate && typeof parsed.attendanceByDate === 'object'
             ? parsed.attendanceByDate
             : { [todayKey]: cloneClassesForDate(baseClasses, todayKey) };
 
-        // If store only has 1 day (today), backfill earlier months of current year so yearly graphs work immediately
+        // If store only has 1 day (today), backfill earlier months of current year ONLY for demo campuses
         const attendanceByDate =
-          Object.keys(rawAttendanceByDate).length <= 1
+          !isResetOrFresh && Object.keys(rawAttendanceByDate).length <= 1
             ? {
                 ...buildSeededHistoricalAttendance(baseClasses, todayKey),
                 ...rawAttendanceByDate,
               }
             : rawAttendanceByDate;
 
-        const subjectClasses =
-          Array.isArray(parsed.subjectClasses) && parsed.subjectClasses.length > 0
+        const subjectClasses = isResetOrFresh
+          ? Array.isArray(parsed.subjectClasses)
             ? parsed.subjectClasses
-            : makeInitialSubjectClasses();
+            : []
+          : Array.isArray(parsed.subjectClasses) && parsed.subjectClasses.length > 0
+          ? parsed.subjectClasses
+          : makeInitialSubjectClasses();
 
         this.state = {
           adminSetupDone: Boolean(parsed.adminSetupDone),
+          schoolId: parsed.schoolId || options.schoolId,
+          factoryResetDone: Boolean(parsed.factoryResetDone),
+          allowCatalogLazySeed:
+            parsed.allowCatalogLazySeed !== undefined
+              ? Boolean(parsed.allowCatalogLazySeed)
+              : !parsed.factoryResetDone,
           users: loadedUsers,
           classes: baseClasses,
           attendanceByDate,
-          teacherAllocations:
-            Array.isArray(parsed.teacherAllocations) && parsed.teacherAllocations.length > 0
+          teacherAllocations: isResetOrFresh
+            ? Array.isArray(parsed.teacherAllocations)
               ? parsed.teacherAllocations
-              : makeInitialAllocations(),
+              : []
+            : Array.isArray(parsed.teacherAllocations) && parsed.teacherAllocations.length > 0
+            ? parsed.teacherAllocations
+            : makeInitialAllocations(),
           subjectClasses,
           leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
           auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : [],
@@ -807,18 +918,20 @@ export class MarkItStore {
           migratedAcademy123: true,
         };
 
-        // Ensure all 13 teachers appear in teacherAllocations
-        for (const fac of PAKISTANI_FACULTY_PROFILES) {
-          if (!this.state.teacherAllocations.some((t) => t.teacherId.toLowerCase() === fac.id.toLowerCase())) {
-            this.state.teacherAllocations.push({
-              teacherId: fac.id,
-              name: fac.name,
-              initials: initialsOf(fac.name),
-              subject: fac.subject,
-              wing: 'Class Incharge',
-              assignedSectionCodes: [],
-            });
-            upgraded = true;
+        if (!isResetOrFresh) {
+          // Ensure all 13 teachers appear in teacherAllocations
+          for (const fac of PAKISTANI_FACULTY_PROFILES) {
+            if (!this.state.teacherAllocations.some((t) => t.teacherId.toLowerCase() === fac.id.toLowerCase())) {
+              this.state.teacherAllocations.push({
+                teacherId: fac.id,
+                name: fac.name,
+                initials: initialsOf(fac.name),
+                subject: fac.subject,
+                wing: 'Class Incharge',
+                assignedSectionCodes: [],
+              });
+              upgraded = true;
+            }
           }
         }
 
@@ -827,11 +940,17 @@ export class MarkItStore {
           this.save();
         }
       } catch {
-        this.state = createDefaultStore();
+        this.state =
+          options.seedMode === 'empty'
+            ? createEmptyStore(options.initialAdmin, options.schoolId)
+            : createDefaultStore(options.initialAdmin, options.schoolId);
         this.save();
       }
     } else {
-      this.state = createDefaultStore();
+      this.state =
+        options.seedMode === 'empty'
+          ? createEmptyStore(options.initialAdmin, options.schoolId)
+          : createDefaultStore(options.initialAdmin, options.schoolId);
       this.save();
     }
 
@@ -932,6 +1051,9 @@ export class MarkItStore {
   }
 
   private ensureCatalogStudentIfMissing(idInput: string): { user: StoredUserRecord; created: boolean } | undefined {
+    if (this.state.factoryResetDone || this.state.allowCatalogLazySeed === false) {
+      return undefined;
+    }
     const match = /^std(\d{1,4})$/i.exec(idInput.trim());
     if (!match) return undefined;
     const num = parseInt(match[1], 10);
@@ -965,7 +1087,10 @@ export class MarkItStore {
     if (!normalized || !passwordInput) return null;
 
     const lower = normalized.toLowerCase();
-    const isUnifiedAdminAlias = lower === 'admin' || lower === 'principal';
+    const allowUnifiedAdminAlias =
+      !this.state.schoolId || this.state.schoolId === 'school-main';
+    const isUnifiedAdminAlias =
+      allowUnifiedAdminAlias && (lower === 'admin' || lower === 'principal');
 
     const envAdminPass = this.adminPasscode;
     if (envAdminPass.length > 0 && isUnifiedAdminAlias) {
@@ -1076,13 +1201,15 @@ export class MarkItStore {
 
   public getUserById(userId: string): StoredUserRecord | undefined {
     const lower = userId.trim().toLowerCase();
+    const allowUnifiedAdminAlias =
+      !this.state.schoolId || this.state.schoolId === 'school-main';
     return (
       this.state.users.find(
         (u) =>
           u.id.toLowerCase() === lower ||
           (u.previousIds && u.previousIds.some((p) => p.toLowerCase() === lower))
       ) ||
-      (lower === 'admin' || lower === 'principal'
+      (allowUnifiedAdminAlias && (lower === 'admin' || lower === 'principal')
         ? this.state.users.find((u) => u.role === 'admin')
         : undefined)
     );
@@ -1405,16 +1532,17 @@ export class MarkItStore {
     indexMaps?: { byIdLower: Map<string, StoredUserRecord>; activeCountByGrade: Map<string, number> }
   ): ClassInchargeAssignment[] {
     const { byIdLower, activeCountByGrade } = indexMaps || this.buildUserIndexMaps();
-    return GRADE_CATALOG.map((g, idx) => {
+    return GRADE_CATALOG.map((g) => {
       const cls = this.state.classes.find((c) => c.code === g.code || c.gradeLabel === g.name);
-      const teacher = cls ? byIdLower.get(cls.teacherId.toLowerCase()) : undefined;
-      const teacherName = teacher?.name || cls?.teacherName || 'Unassigned';
+      const teacher = cls && cls.teacherId ? byIdLower.get(cls.teacherId.toLowerCase()) : undefined;
+      const teacherId = teacher?.id || cls?.teacherId || '';
+      const teacherName = teacher?.name || (teacherId ? cls?.teacherName : '') || 'Unassigned';
       return {
         gradeCode: g.code,
         gradeName: g.name,
-        teacherId: teacher?.id || cls?.teacherId || PAKISTANI_FACULTY_PROFILES[idx % PAKISTANI_FACULTY_PROFILES.length].id,
+        teacherId,
         teacherName,
-        teacherInitials: initialsOf(teacherName),
+        teacherInitials: teacherId ? initialsOf(teacherName) : '--',
         totalStudents: activeCountByGrade.get(g.name) ?? 0,
       };
     });
@@ -2759,7 +2887,8 @@ export class MarkItStore {
     leaveId: string,
     status: StudentLeaveRequest['status'],
     actorId: string,
-    actorName = actorId
+    actorName = actorId,
+    rejectReason?: string
   ) {
     const lr = this.state.leaveRequests.find((l) => l.id === leaveId);
     if (!lr) return null;
@@ -2792,6 +2921,8 @@ export class MarkItStore {
       }
     }
 
+    const rejectionNote = rejectReason?.trim() || 'Annual leave limit or policy restriction';
+
     this.addAudit({
       category: 'leave',
       badgeLabel: status === 'Approved' ? 'Leave Accepted' : status === 'Rejected' ? 'Leave Rejected' : `Leave ${status}`,
@@ -2801,9 +2932,11 @@ export class MarkItStore {
       changeSummary:
         status === 'Approved'
           ? `Accepted · Attendance auto-marked Present for ${lr.fromDate}${lr.toDate !== lr.fromDate ? ` → ${lr.toDate}` : ''}`
+          : status === 'Rejected'
+          ? `Declined · Reason: ${rejectionNote}`
           : `Status → ${status}`,
       toValue: status,
-      reason: lr.reason,
+      reason: status === 'Rejected' ? rejectionNote : lr.reason,
     });
 
     this.state.notifications.unshift({
@@ -2815,7 +2948,7 @@ export class MarkItStore {
         status === 'Approved'
           ? `Your ${lr.type} leave (${lr.fromDate}) was Accepted. Attendance automatically marked Present.`
           : status === 'Rejected'
-          ? `Your ${lr.type} leave (${lr.fromDate}) was Declined.`
+          ? `Your ${lr.type} leave (${lr.fromDate}) was Declined. Reason: ${rejectionNote}`
           : `Your ${lr.type} leave (${lr.fromDate}) was marked ${status}.`,
       createdAt: `${formatNowTime()} · Today`,
       read: false,
@@ -2900,6 +3033,17 @@ export class MarkItStore {
     const w = this.state.watchlist.find((item) => item.id === studentId);
     if (!w) return null;
     w.notified = true;
+    const notif: UserNotification = {
+      id: `NTF-${Date.now()}-ABS`,
+      targetUserId: studentId,
+      type: 'attendance',
+      title: 'Absence Notice · Guardian Notified',
+      message: `Attendance Notice: You were marked Absent in class today (${getTodayDateKey()}). Parent / Guardian has been notified.`,
+      createdAt: `${formatNowTime()} · Today`,
+      read: false,
+    };
+    this.state.notifications.unshift(notif);
+    this.state.notifications = this.state.notifications.slice(0, 500);
     this.save();
     return w;
   }
@@ -3171,5 +3315,128 @@ export class MarkItStore {
     this.state.notifications = this.state.notifications.slice(0, 500);
     this.save();
     return { request: reqItem, issuedPassword: newPassword };
+  }
+
+  public getStats(): {
+    teacherCount: number;
+    studentCount: number;
+    activeSessions: number;
+    factoryResetDone: boolean;
+  } {
+    let teacherCount = 0;
+    let studentCount = 0;
+    for (const u of this.state.users) {
+      if (u.role === 'teacher') teacherCount++;
+      else if (u.role === 'student') studentCount++;
+    }
+    return {
+      teacherCount,
+      studentCount,
+      activeSessions: Object.keys(this.state.sessions).length,
+      factoryResetDone: Boolean(this.state.factoryResetDone),
+    };
+  }
+
+  public getAdminUser(): StoredUserRecord | undefined {
+    return this.state.users.find((u) => u.role === 'admin');
+  }
+
+  public updateAdminCredentials(params: {
+    adminId?: string;
+    principalName?: string;
+    password?: string;
+  }): StoredUserRecord | null {
+    const admin = this.state.users.find((u) => u.role === 'admin');
+    if (!admin) return null;
+    const prevId = admin.id;
+    if (params.adminId && params.adminId.trim()) {
+      const nextId = params.adminId.trim();
+      admin.id = nextId;
+      admin.previousIds = nextId.toLowerCase() === 'admin' ? ['principal'] : [];
+      if (prevId.toLowerCase() !== nextId.toLowerCase()) {
+        for (const sess of Object.values(this.state.sessions)) {
+          if (sess.userId.toLowerCase() === prevId.toLowerCase()) {
+            sess.userId = nextId;
+          }
+        }
+      }
+    }
+    if (params.principalName && params.principalName.trim()) {
+      admin.name = params.principalName.trim();
+    }
+    if (params.password && params.password.trim().length >= 4) {
+      admin.passwordHash = hashPassword(params.password.trim());
+      admin.visiblePassword = null;
+      this.state.adminSetupDone = true;
+    }
+    this.save();
+    return admin;
+  }
+
+  public factoryReset(actorId: string): {
+    clearedTeachers: number;
+    clearedStudents: number;
+    clearedAttendanceDays: number;
+  } {
+    let clearedTeachers = 0;
+    let clearedStudents = 0;
+    for (const u of this.state.users) {
+      if (u.role === 'teacher') clearedTeachers++;
+      else if (u.role === 'student') clearedStudents++;
+    }
+    const clearedAttendanceDays = Object.keys(this.state.attendanceByDate).length;
+
+    const admins = this.state.users.filter((u) => u.role === 'admin');
+    const adminUser = admins[0] || makeAdminRecord();
+    const adminIdsLower = new Set(
+      [adminUser.id, ...(adminUser.previousIds || []), 'admin', 'principal'].map((s) =>
+        s.toLowerCase()
+      )
+    );
+
+    const emptyClasses = createEmptyClasses();
+    const todayKey = getTodayDateKey();
+
+    this.state.users = [adminUser];
+    this.state.classes = emptyClasses;
+    this.state.attendanceByDate = { [todayKey]: cloneClassesForDate(emptyClasses, todayKey) };
+    this.state.teacherAllocations = [];
+    this.state.subjectClasses = [];
+    this.state.leaveRequests = [];
+    this.state.auditEvents = [];
+    this.state.watchlist = [];
+    this.state.notifications = [];
+    this.state.passwordResetRequests = [];
+    this.state.broadcastSentAt = null;
+    this.state.factoryResetDone = true;
+    this.state.allowCatalogLazySeed = false;
+
+    const nextSessions: Record<string, PersistedSession> = {};
+    for (const [tok, sess] of Object.entries(this.state.sessions)) {
+      if (adminIdsLower.has(sess.userId.toLowerCase())) {
+        nextSessions[tok] = sess;
+      }
+    }
+    this.state.sessions = nextSessions;
+
+    const nextBindings: Record<string, DeviceBinding> = {};
+    for (const [devId, binding] of Object.entries(this.state.deviceBindings)) {
+      if (adminIdsLower.has(binding.userId.toLowerCase())) {
+        nextBindings[devId] = binding;
+      }
+    }
+    this.state.deviceBindings = nextBindings;
+
+    this.state.pushSubscriptions = (this.state.pushSubscriptions || []).filter((sub) =>
+      adminIdsLower.has(sub.userId.toLowerCase())
+    );
+
+    void actorId;
+    this.save();
+    return {
+      clearedTeachers,
+      clearedStudents,
+      clearedAttendanceDays,
+    };
   }
 }

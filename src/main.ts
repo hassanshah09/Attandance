@@ -4,6 +4,9 @@ import {
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   getTodayDateKey,
   LOCKED_MODULES,
+  SchoolPlanType,
+  SchoolTenant,
+  SuperAdminOverviewPayload,
   UserProfile,
 } from './types/markit';
 import {
@@ -25,6 +28,7 @@ import {
   renderLoginScreen,
   renderSplashScreen,
   StudentTab,
+  SuperAdminTab,
   TeacherTab,
 } from './portal/renderViews';
 import {
@@ -115,8 +119,15 @@ function saveOfflineQueue(queue: OfflineQueuedAction[]) {
 
 const deviceId = getOrCreateDeviceId();
 
+const hasAuthToken = Boolean(
+  typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_TOKEN_KEY) : null
+);
+const onboardingCompleted =
+  typeof localStorage !== 'undefined' ? localStorage.getItem('markit_onboarding_done') === '1' : false;
+
 const state: PortalState = {
-  showSplash: true,
+  showSplash: !hasAuthToken && !onboardingCompleted,
+  onboardingSlide: 0,
   theme: (localStorage.getItem('markit_theme_mode') as 'light' | 'dark') || 'light',
   routePath: window.location.pathname.toLowerCase(),
   isAuthenticated: false,
@@ -151,6 +162,14 @@ const state: PortalState = {
   adminTab: 'overview',
   teacherTab: 'today',
   studentTab: 'today',
+  superAdminTab: 'schools',
+  superAdminOverview: null,
+  editingSchool: null,
+  createSchoolPlanType: 'yearly',
+  createSchoolCustomDays: 30,
+  factoryResetModalOpen: false,
+  matchingSchoolsForLogin: [],
+  selectedLoginSchoolId: '',
   analyticsViewMode: 'class',
   analyticsClassFilter: 'All',
   analyticsStudentId: '',
@@ -174,8 +193,6 @@ const state: PortalState = {
   forgotStatusText: null,
   apiBaseUrl: getConfiguredApiBaseUrl(),
   backendUnreachable: false,
-  serverModalOpen: false,
-  serverTestMessage: null,
   toast: null,
   loginUserId: '',
   loginPassword: '',
@@ -265,10 +282,26 @@ async function api(path: string, opts: RequestInit = {}) {
   }
 }
 
+async function reloadSuperAdminOverview() {
+  if (state.currentUser.role !== 'superadmin' || !state.isOnline) return;
+  state.busyAction = 'refresh-superadmin';
+  render();
+  const res = await api('/api/superadmin/overview');
+  state.busyAction = null;
+  if (res.ok && res.data) {
+    state.superAdminOverview = res.data;
+  }
+  render();
+}
+
 function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   const w = payload.workspace as Record<string, any>;
   state.isAuthenticated = true;
   state.currentUser = payload.user;
+  if (w.superAdminOverview) state.superAdminOverview = w.superAdminOverview;
+  if (payload.user.role === 'superadmin' && !state.superAdminOverview && state.isOnline) {
+    void reloadSuperAdminOverview();
+  }
   if (w.selectedDate) state.selectedDate = w.selectedDate;
   if (w.availableDates) state.availableDates = w.availableDates;
   if (w.dailyTrend) state.dailyTrend = w.dailyTrend;
@@ -762,18 +795,22 @@ function bindEvents() {
     state.loginError = null;
     state.busyAction = 'login';
     render();
+    const schoolId = state.selectedLoginSchoolId || undefined;
     const res = await api('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ userId, password, dateKey: state.selectedDate, deviceId: state.deviceId }),
+      body: JSON.stringify({ userId, password, schoolId, dateKey: state.selectedDate, deviceId: state.deviceId }),
     });
     state.busyAction = null;
     if (res.ok && res.data.token) {
       authToken = res.data.token;
       localStorage.setItem(STORAGE_TOKEN_KEY, authToken!);
+      localStorage.setItem('markit_onboarding_done', '1');
       alertedNotifIds.clear();
       state.loginError = null;
       state.loginUserId = '';
       state.loginPassword = '';
+      state.matchingSchoolsForLogin = [];
+      state.selectedLoginSchoolId = '';
       state.showLoginPassword = false;
       state.showSplash = false;
       state.forgotModalOpen = false;
@@ -781,14 +818,23 @@ function bindEvents() {
       state.adminTab = 'overview';
       state.teacherTab = 'today';
       state.studentTab = 'today';
+      state.superAdminTab = 'schools';
       applyWorkspace(res.data);
       render();
       void bindActiveDeviceUser(res.data.user.id);
       if (res.data.user.role === 'admin' && !state.yearAnalytics) {
         void fetchYearAnalytics();
       }
+      if (res.data.user.role === 'superadmin') {
+        void reloadSuperAdminOverview();
+      }
       connectWs();
       void pollDeviceNotifications();
+    } else if (res.data?.requiresSchoolSelection) {
+      state.matchingSchoolsForLogin = res.data.matchingSchools || [];
+      state.selectedLoginSchoolId = state.matchingSchoolsForLogin[0]?.id || '';
+      state.loginError = res.data.error || 'Please select your school campus';
+      render();
     } else if (res.data?.adminSetupRequired) {
       state.adminSetupRequired = true;
       state.loginError = null;
@@ -865,37 +911,6 @@ function bindEvents() {
       state.forgotStatusText = res.data?.error || 'Could not send reset request';
       render();
     }
-  });
-
-  document.getElementById('server-config-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target as HTMLFormElement);
-    const raw = String(fd.get('apiBaseUrl') || '').trim();
-    const clean = normalizeBaseUrl(raw);
-    if (!clean) {
-      state.serverTestMessage = 'Enter a valid http:// or https:// backend URL.';
-      render();
-      return;
-    }
-    state.busyAction = 'save-server-url';
-    state.serverTestMessage = null;
-    render();
-    localStorage.setItem(STORAGE_API_BASE_KEY, clean);
-    state.apiBaseUrl = clean;
-    const health = await api('/api/health');
-    if (health.ok) {
-      const statusRes = await api('/api/auth/status');
-      if (statusRes.ok) {
-        state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
-      }
-      state.backendUnreachable = false;
-      state.loginError = null;
-      state.serverTestMessage = 'Connected! Live database & API verified.';
-    } else {
-      state.serverTestMessage = health.data?.error || 'Could not reach /api/health on that URL.';
-    }
-    state.busyAction = null;
-    render();
   });
 
   document.getElementById('provision-user-form')?.addEventListener('submit', async (e) => {
@@ -1060,9 +1075,15 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-nav-tab]').forEach((el) => {
     el.onclick = () => {
       const tab = el.dataset.navTab!;
-      if (state.currentUser.role === 'admin') state.adminTab = tab as AdminTab;
-      else if (state.currentUser.role === 'teacher') state.teacherTab = tab as TeacherTab;
-      else state.studentTab = tab as StudentTab;
+      if (state.currentUser.role === 'superadmin') {
+        state.superAdminTab = tab as SuperAdminTab;
+      } else if (state.currentUser.role === 'admin') {
+        state.adminTab = tab as AdminTab;
+      } else if (state.currentUser.role === 'teacher') {
+        state.teacherTab = tab as TeacherTab;
+      } else {
+        state.studentTab = tab as StudentTab;
+      }
       state.activeClassId = null;
       state.mobileDrawerOpen = false;
       render();
@@ -1078,8 +1099,54 @@ function bindEvents() {
     if (act === 'skip-splash') {
       el.onclick = () => {
         if (splashTimer !== null) window.clearTimeout(splashTimer);
+        localStorage.setItem('markit_onboarding_done', '1');
         state.showSplash = false;
         render();
+      };
+    } else if (act === 'next-onboarding') {
+      el.onclick = () => {
+        if (splashTimer !== null) window.clearTimeout(splashTimer);
+        if ((state.onboardingSlide || 0) < 3) {
+          state.onboardingSlide = (state.onboardingSlide || 0) + 1;
+        } else {
+          localStorage.setItem('markit_onboarding_done', '1');
+          state.showSplash = false;
+        }
+        render();
+      };
+    } else if (act === 'prev-onboarding') {
+      el.onclick = () => {
+        if (splashTimer !== null) window.clearTimeout(splashTimer);
+        state.onboardingSlide = Math.max(0, (state.onboardingSlide || 0) - 1);
+        render();
+      };
+    } else if (act === 'refresh-superadmin') {
+      el.onclick = async () => {
+        await reloadSuperAdminOverview();
+      };
+    } else if (act === 'create-plan-change') {
+      el.onchange = () => {
+        state.createSchoolPlanType = (el as HTMLSelectElement).value as SchoolPlanType;
+        render();
+      };
+    } else if (act === 'open-factory-reset-modal') {
+      el.onclick = () => {
+        state.factoryResetModalOpen = true;
+        render();
+      };
+    } else if (act === 'close-factory-reset-modal') {
+      el.onclick = () => {
+        state.factoryResetModalOpen = false;
+        render();
+      };
+    } else if (act === 'close-edit-school') {
+      el.onclick = () => {
+        state.editingSchool = null;
+        render();
+      };
+    } else if (act === 'select-login-school') {
+      el.onchange = () => {
+        state.selectedLoginSchoolId = (el as HTMLSelectElement).value;
       };
     } else if (act === 'login-user-id') {
       el.oninput = () => {
@@ -1189,31 +1256,6 @@ function bindEvents() {
     } else if (act === 'close-forgot-modal') {
       el.onclick = () => {
         state.forgotModalOpen = false;
-        render();
-      };
-    } else if (act === 'open-server-modal') {
-      el.onclick = () => {
-        state.serverModalOpen = true;
-        state.serverTestMessage = null;
-        render();
-      };
-    } else if (act === 'close-server-modal') {
-      el.onclick = () => {
-        state.serverModalOpen = false;
-        render();
-      };
-    } else if (act === 'reset-server-url') {
-      el.onclick = async () => {
-        localStorage.removeItem(STORAGE_API_BASE_KEY);
-        state.apiBaseUrl = getConfiguredApiBaseUrl();
-        const statusRes = await api('/api/auth/status');
-        if (statusRes.ok) {
-          state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
-          state.backendUnreachable = false;
-          state.serverTestMessage = 'Reset to default server connection.';
-        } else {
-          state.serverTestMessage = statusRes.data?.error || 'Reset complete; backend not reachable on same host.';
-        }
         render();
       };
     } else if (act === 'check-forgot-status') {
@@ -1821,16 +1863,219 @@ function bindEvents() {
       }
     };
   });
+
+  document.querySelectorAll<HTMLElement>('[data-onboarding-dot]').forEach((el) => {
+    el.onclick = () => {
+      const idx = Number(el.dataset.onboardingDot);
+      if (!Number.isNaN(idx)) {
+        if (splashTimer !== null) window.clearTimeout(splashTimer);
+        state.onboardingSlide = Math.max(0, Math.min(3, idx));
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-school-lock]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.toggleSchoolLock;
+      const nextLock = el.dataset.nextLock === 'true';
+      if (!schoolId) return;
+      state.busyAction = `lock-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          isLocked: nextLock,
+          lockReason: nextLock ? 'Portal locked by Super Admin' : undefined,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data) {
+        state.superAdminOverview = res.data.overview;
+        showToast(nextLock ? 'School portal locked' : 'School portal unlocked');
+      } else {
+        showToast(res.data?.error || 'Failed to update school lock status');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-extend-school]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.extendSchool;
+      const extendDays = Number(el.dataset.extendDays);
+      if (!schoolId || Number.isNaN(extendDays)) return;
+      state.busyAction = `extend-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ extendDays }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data) {
+        state.superAdminOverview = res.data.overview;
+        showToast(`Extended access by +${extendDays} days`);
+      } else {
+        showToast(res.data?.error || 'Failed to extend school access');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-edit-school]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.editSchool;
+      const found = state.superAdminOverview?.schools.find((s) => s.id === schoolId);
+      if (found) {
+        state.editingSchool = found;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-school]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.deleteSchool;
+      if (!schoolId) return;
+      if (
+        !window.confirm(
+          'Are you sure you want to completely delete this school and all its records? This cannot be undone.'
+        )
+      ) {
+        return;
+      }
+      state.busyAction = 'edit-school';
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+        method: 'DELETE',
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        state.editingSchool = null;
+        await reloadSuperAdminOverview();
+        showToast('School deleted successfully');
+      } else {
+        showToast(res.data?.error || 'Failed to delete school');
+      }
+      render();
+    };
+  });
+
+  document.getElementById('superadmin-create-school-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const name = String(fd.get('name') || '').trim();
+    const code = String(fd.get('code') || '').trim();
+    const principalName = String(fd.get('principalName') || '').trim();
+    const adminId = String(fd.get('adminId') || '').trim();
+    const adminPassword = String(fd.get('adminPassword') || '').trim();
+    const seedMode = (String(fd.get('seedMode') || 'empty')) as 'empty' | 'demo';
+    const planType = (String(fd.get('planType') || 'yearly')) as SchoolPlanType;
+    const customDays = fd.get('customDays') ? Number(fd.get('customDays')) : undefined;
+    const maxStudents = fd.get('maxStudents') ? Number(fd.get('maxStudents')) : 500;
+    const maxTeachers = fd.get('maxTeachers') ? Number(fd.get('maxTeachers')) : 50;
+
+    state.busyAction = 'create-school';
+    render();
+    const res = await api('/api/superadmin/schools', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        code: code || undefined,
+        principalName,
+        adminId,
+        adminPassword,
+        seedMode,
+        planType,
+        customDays,
+        maxStudents,
+        maxTeachers,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.superAdminOverview = res.data.overview;
+      state.superAdminTab = 'schools';
+      showToast(`School "${res.data.school.name}" created successfully!`);
+    } else {
+      showToast(res.data?.error || 'Failed to create school');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-edit-school-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const schoolId = String(fd.get('schoolId') || '');
+    if (!schoolId) return;
+
+    const name = String(fd.get('name') || '').trim();
+    const code = String(fd.get('code') || '').trim();
+    const principalName = String(fd.get('principalName') || '').trim();
+    const adminId = String(fd.get('adminId') || '').trim();
+    const adminPassword = String(fd.get('adminPassword') || '').trim();
+    const planType = String(fd.get('planType') || '') as SchoolPlanType | '';
+    const lockReason = String(fd.get('lockReason') || '').trim();
+    const maxStudents = fd.get('maxStudents') ? Number(fd.get('maxStudents')) : undefined;
+    const maxTeachers = fd.get('maxTeachers') ? Number(fd.get('maxTeachers')) : undefined;
+
+    state.busyAction = 'edit-school';
+    render();
+    const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name,
+        code,
+        principalName,
+        adminId,
+        ...(adminPassword ? { adminPassword } : {}),
+        ...(planType ? { planType } : {}),
+        lockReason: lockReason || undefined,
+        ...(maxStudents ? { maxStudents } : {}),
+        ...(maxTeachers ? { maxTeachers } : {}),
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.superAdminOverview = res.data.overview;
+      state.editingSchool = null;
+      showToast('School updated successfully');
+    } else {
+      showToast(res.data?.error || 'Failed to update school');
+    }
+    render();
+  });
+
+  document.getElementById('factory-reset-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const confirmText = String(fd.get('confirmText') || '').trim();
+    if (confirmText.toUpperCase() !== 'RESET') {
+      showToast('Please type RESET exactly to confirm');
+      return;
+    }
+    state.busyAction = 'factory-reset';
+    render();
+    const res = await api('/api/admin/factory-reset', {
+      method: 'POST',
+      body: JSON.stringify({ confirmText: 'RESET' }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.factoryResetModalOpen = false;
+      applyWorkspace(res.data);
+      showToast('All school records wiped clean to fresh state!');
+    } else {
+      showToast(res.data?.error || 'Failed to reset school data');
+    }
+    render();
+  });
 }
 
 async function bootstrap() {
-  splashTimer = window.setTimeout(() => {
-    if (state.showSplash) {
-      state.showSplash = false;
-      render();
-    }
-  }, 1800);
-
   window.addEventListener('online', () => {
     state.isOnline = true;
     render();
@@ -1856,6 +2101,7 @@ async function bootstrap() {
   }
 
   if (authToken) {
+    state.showSplash = false;
     if (state.isOnline) {
       await reloadWorkspace();
       if (state.isAuthenticated) {
@@ -1864,6 +2110,9 @@ async function bootstrap() {
         void bindActiveDeviceUser(state.currentUser.id);
         if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
           void fetchYearAnalytics();
+        }
+        if (state.currentUser.role === 'superadmin') {
+          void reloadSuperAdminOverview();
         }
         connectWs();
         void flushOfflineQueue();
@@ -1879,11 +2128,6 @@ async function bootstrap() {
     }
   } else {
     void clearDeviceUserInServiceWorker();
-  }
-
-  if (state.showSplash && !authToken) {
-    if (splashTimer !== null) window.clearTimeout(splashTimer);
-    state.showSplash = false;
   }
 
   devicePollTimer = window.setInterval(() => {

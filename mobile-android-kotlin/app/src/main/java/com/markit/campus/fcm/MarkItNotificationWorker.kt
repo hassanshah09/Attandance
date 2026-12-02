@@ -71,7 +71,7 @@ class MarkItNotificationWorker(
                     }
                 }
                 if (changed) {
-                    val trimmed = if (shownIds.size > 100) shownIds.takeLast(100).toSet() else shownIds
+                    val trimmed = if (shownIds.size > 100) shownIds.toList().takeLast(100).toSet() else shownIds
                     prefs.edit().putStringSet("shown_bg_notif_ids", trimmed).apply()
                 }
             }

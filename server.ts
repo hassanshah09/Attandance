@@ -12,8 +12,13 @@ import {
   type PushAlertPayload,
   toUserProfile,
 } from './server/apiHandler.ts';
+import {
+  getTenantBlockStatus,
+  MarkItMultiTenantManager,
+  SUPERADMIN_SCHOOL_ID,
+} from './server/multiTenant.ts';
 import { createNodePersistence } from './server/nodePersistence.ts';
-import { MarkItStore, type PersistedSession, type StoredUserRecord } from './server/store.ts';
+import { type PersistedSession, type StoredUserRecord } from './server/store.ts';
 import { type UserRole } from './src/types/markit.ts';
 
 type ActiveSession = PersistedSession;
@@ -24,7 +29,7 @@ interface AuthedRequest extends Request {
 }
 
 const PORT = Number(process.env.PORT || 3000);
-const store = new MarkItStore({
+const manager = new MarkItMultiTenantManager({
   persistence: createNodePersistence(),
   adminPasscode: process.env.ADMIN_PASSCODE || '',
 });
@@ -42,9 +47,27 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const session = store.getSession(token);
+  const session = manager.getSession(token);
   if (!session) {
     res.status(401).json({ error: 'Invalid or expired session' });
+    return;
+  }
+  if (session.role === 'superadmin' || session.schoolId === SUPERADMIN_SCHOOL_ID) {
+    req.session = session;
+    req.userRecord = manager.getSuperAdminUserRecord();
+    next();
+    return;
+  }
+  const schoolId = session.schoolId || 'school-main';
+  const tenant = manager.getSchoolById(schoolId);
+  const store = tenant ? manager.getSchoolStore(tenant.id) : null;
+  if (!tenant || !store) {
+    res.status(401).json({ error: 'School no longer exists' });
+    return;
+  }
+  const block = getTenantBlockStatus(tenant);
+  if (block.blocked) {
+    res.status(403).json({ error: block.reason, schoolLocked: true });
     return;
   }
   const userRecord = store.getUserById(session.userId);
@@ -68,11 +91,17 @@ function requireRole(...allowed: UserRole[]) {
 }
 
 function broadcastWorkspaceSync(
+  schoolId: string,
   eventSummary?: { kind: string; message: string },
   pushAlert?: PushAlertPayload
 ) {
+  const tenant = manager.getSchoolById(schoolId);
+  const store = manager.getSchoolStore(schoolId);
+  if (!tenant || !store) return;
+
   for (const [ws, session] of wsClients.entries()) {
     if (ws.readyState !== WebSocket.OPEN) continue;
+    if ((session.schoolId || 'school-main') !== schoolId) continue;
     const userRecord = store.getUserById(session.userId);
     if (!userRecord) continue;
     const matchedPush = doesPushMatchUser(pushAlert, userRecord)
@@ -84,12 +113,32 @@ function broadcastWorkspaceSync(
           type: 'workspace:sync',
           event: eventSummary || null,
           pushAlert: matchedPush,
-          user: toUserProfile(userRecord),
+          user: toUserProfile(userRecord, tenant),
           workspace: store.getWorkspaceForUser(userRecord, session.dateKey),
         })
       );
     } catch {
       // ignore closed socket errors
+    }
+  }
+}
+
+function handleSchoolLocked(schoolId: string, reason: string) {
+  for (const [ws, session] of wsClients.entries()) {
+    if ((session.schoolId || 'school-main') !== schoolId) continue;
+    try {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'school:locked',
+            error: reason,
+            schoolLocked: true,
+          })
+        );
+      }
+      ws.close(4003, 'School locked');
+    } catch {
+      // ignore
     }
   }
 }
@@ -112,7 +161,7 @@ async function startServer() {
   });
 
   // Node-only Admin Source Archive Exports
-  app.get('/api/android-files', requireAuth, requireRole('admin'), (_req, res) => {
+  app.get('/api/android-files', requireAuth, requireRole('admin', 'superadmin'), (_req, res) => {
     const rootDir = path.resolve(process.cwd(), 'mobile-android-kotlin');
     if (!fs.existsSync(rootDir)) {
       res.json({ files: [] });
@@ -136,7 +185,7 @@ async function startServer() {
     res.json({ files });
   });
 
-  app.get('/api/android-project.zip', requireAuth, requireRole('admin'), async (_req, res) => {
+  app.get('/api/android-project.zip', requireAuth, requireRole('admin', 'superadmin'), async (_req, res) => {
     const rootDir = path.resolve(process.cwd(), 'mobile-android-kotlin');
     if (!fs.existsSync(rootDir)) {
       res.status(404).json({ error: 'Kotlin project directory not found.' });
@@ -164,7 +213,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     });
   });
 
-  app.get('/api/desktop-project.zip', requireAuth, requireRole('admin'), async (_req, res) => {
+  app.get('/api/desktop-project.zip', requireAuth, requireRole('admin', 'superadmin'), async (_req, res) => {
     const rootDir = path.resolve(process.cwd(), 'desktop-app');
     if (!fs.existsSync(rootDir)) {
       res.status(404).json({ error: 'Desktop app directory not found.' });
@@ -210,18 +259,21 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     });
 
     const webRes = await handleMarkItApi(webReq, {
-      store,
+      manager,
       broadcastWorkspaceSync,
+      onSchoolLocked: handleSchoolLocked,
       scheduleBackgroundTask: (p) => {
         void p;
       },
       allowedOriginsEnv: process.env.ALLOWED_ORIGINS || '',
       appUrlEnv: process.env.APP_URL || '',
       storageMode: 'node-json',
-      onUserIdRedirects: (redirectMap) => {
+      onUserIdRedirects: (schoolId, redirectMap) => {
         for (const sess of wsClients.values()) {
-          const nextId = redirectMap.get(sess.userId.toLowerCase());
-          if (nextId) sess.userId = nextId;
+          if ((sess.schoolId || 'school-main') === schoolId) {
+            const nextId = redirectMap.get(sess.userId.toLowerCase());
+            if (nextId) sess.userId = nextId;
+          }
         }
       },
     });
@@ -276,7 +328,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     const reqUrl = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
     const token = reqUrl.searchParams.get('token') || '';
     const dateKeyParam = reqUrl.searchParams.get('dateKey') || undefined;
-    const session = store.getSession(token);
+    const session = manager.getSession(token);
     if (!session) {
       ws.close(4001, 'Unauthorized');
       return;
@@ -286,22 +338,58 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
     wsClients.set(ws, session);
 
-    const userRecord = store.getUserById(session.userId);
-    if (userRecord) {
+    if (session.role === 'superadmin' || session.schoolId === SUPERADMIN_SCHOOL_ID) {
       ws.send(
         JSON.stringify({
           type: 'workspace:sync',
           event: null,
           pushAlert: null,
-          user: toUserProfile(userRecord),
-          workspace: store.getWorkspaceForUser(userRecord, session.dateKey),
+          user: manager.toSuperAdminProfile(),
+          workspace: manager.getSuperAdminWorkspace(),
         })
       );
+    } else {
+      const schoolId = session.schoolId || 'school-main';
+      const tenant = manager.getSchoolById(schoolId);
+      const store = tenant ? manager.getSchoolStore(tenant.id) : null;
+      if (!tenant || !store) {
+        ws.close(4001, 'School not found');
+        return;
+      }
+      const block = getTenantBlockStatus(tenant);
+      if (block.blocked) {
+        ws.send(JSON.stringify({ type: 'school:locked', error: block.reason, schoolLocked: true }));
+        ws.close(4003, 'School locked');
+        return;
+      }
+      const userRecord = store.getUserById(session.userId);
+      if (userRecord) {
+        ws.send(
+          JSON.stringify({
+            type: 'workspace:sync',
+            event: null,
+            pushAlert: null,
+            user: toUserProfile(userRecord, tenant),
+            workspace: store.getWorkspaceForUser(userRecord, session.dateKey),
+          })
+        );
+      }
     }
 
     ws.on('message', (raw) => {
       try {
         const msg = JSON.parse(String(raw)) as { type?: string; dateKey?: string };
+        if (session.role === 'superadmin' || session.schoolId === SUPERADMIN_SCHOOL_ID) return;
+        const schoolId = session.schoolId || 'school-main';
+        const tenant = manager.getSchoolById(schoolId);
+        const store = tenant ? manager.getSchoolStore(tenant.id) : null;
+        if (!tenant || !store) return;
+        const block = getTenantBlockStatus(tenant);
+        if (block.blocked) {
+          ws.send(JSON.stringify({ type: 'school:locked', error: block.reason, schoolLocked: true }));
+          ws.close(4003, 'School locked');
+          return;
+        }
         if (
           msg.type === 'set-date' &&
           msg.dateKey &&
@@ -315,7 +403,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
                 type: 'workspace:sync',
                 event: null,
                 pushAlert: null,
-                user: toUserProfile(u),
+                user: toUserProfile(u, tenant),
                 workspace: store.getWorkspaceForUser(u, session.dateKey),
               })
             );

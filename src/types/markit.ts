@@ -1,4 +1,6 @@
-export type UserRole = 'student' | 'teacher' | 'admin';
+export type UserRole = 'student' | 'teacher' | 'admin' | 'superadmin';
+
+export type SchoolPlanType = 'monthly' | 'yearly' | 'custom' | 'lifetime';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -43,6 +45,41 @@ export interface UserProfile {
   sectionCode?: string;
   campusCode: string;
   campusName: string;
+  schoolId?: string;
+  schoolName?: string;
+  schoolExpiresAt?: string | null;
+}
+
+export interface SchoolTenant {
+  id: string;
+  code: string;
+  name: string;
+  principalName: string;
+  adminId: string;
+  planType: SchoolPlanType;
+  startsAt: string;
+  expiresAt: string | null;
+  isLocked: boolean;
+  lockReason?: string;
+  maxStudents: number;
+  maxTeachers: number;
+  createdAt: string;
+  teacherCount?: number;
+  studentCount?: number;
+  activeSessions?: number;
+  factoryResetDone?: boolean;
+}
+
+export interface SuperAdminOverviewPayload {
+  schools: SchoolTenant[];
+  totals: {
+    totalSchools: number;
+    activeSchools: number;
+    lockedSchools: number;
+    expiredSchools: number;
+    totalTeachers: number;
+    totalStudents: number;
+  };
 }
 
 export interface ProvisionedUser {
@@ -396,6 +433,16 @@ export const LEAVE_ISSUE_REASONS = [
   { label: 'Transport / Weather Issue', icon: 'commute' },
   { label: 'Religious Observance', icon: 'mosque' },
   { label: 'Other', icon: 'edit_note' },
+] as const;
+
+export const LEAVE_REJECTION_REASONS = [
+  'Annual leave limit exceeded',
+  'Insufficient attendance percentage',
+  'Late notice / untimed application',
+  'Exam or assessment test conflict',
+  'Missing guardian verification note',
+  'Incomplete reason details',
+  'Other policy restriction',
 ] as const;
 
 export const ASSETS = {

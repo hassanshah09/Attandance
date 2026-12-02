@@ -13,11 +13,14 @@ import {
   MonthlyCatalogPoint,
   PasswordResetRequest,
   ProvisionedUser,
+  SchoolPlanType,
+  SchoolTenant,
   StudentLeaveRequest,
   StudentRecentDay,
   StudentSubjectStat,
   StudentYearSummary,
   SubjectClass,
+  SuperAdminOverviewPayload,
   TeacherAllocation,
   ThemeMode,
   UserLeaveQuota,
@@ -40,6 +43,7 @@ export type AdminTab =
   | 'profile';
 export type TeacherTab = 'today' | 'leaves' | 'subjects' | 'alerts' | 'modules' | 'profile';
 export type StudentTab = 'today' | 'classes' | 'leave' | 'modules' | 'profile';
+export type SuperAdminTab = 'schools' | 'create';
 
 export interface OfflineQueuedAction {
   id: string;
@@ -86,6 +90,13 @@ export interface PortalState {
   adminTab: AdminTab;
   teacherTab: TeacherTab;
   studentTab: StudentTab;
+  superAdminTab: SuperAdminTab;
+  superAdminOverview: SuperAdminOverviewPayload | null;
+  editingSchool: SchoolTenant | null;
+  createSchoolPlanType: SchoolPlanType;
+  createSchoolCustomDays: number;
+  factoryResetModalOpen: boolean;
+  onboardingSlide: number;
   analyticsViewMode: 'class' | 'student';
   analyticsClassFilter: string;
   analyticsStudentId: string;
@@ -109,12 +120,12 @@ export interface PortalState {
   forgotStatusText: string | null;
   apiBaseUrl: string;
   backendUnreachable: boolean;
-  serverModalOpen: boolean;
-  serverTestMessage: string | null;
   toast: string | null;
   loginUserId: string;
   loginPassword: string;
   showLoginPassword: boolean;
+  matchingSchoolsForLogin: Array<{ id: string; code: string; name: string }>;
+  selectedLoginSchoolId: string;
   setupAdminId: string;
   setupAdminName: string;
   setupAdminPassword: string;
@@ -392,29 +403,176 @@ function renderMonthlyCatalogGraph(points: MonthlyCatalogPoint[], heading: strin
 }
 
 export function renderSplashScreen(state: PortalState): string {
+  const slide = Math.max(0, Math.min(3, state.onboardingSlide || 0));
+
+  const slides = [
+    {
+      badge: 'Welcome to MarkIt',
+      title: 'Smart School Attendance',
+      subtitle: 'Complete daily roll call, leave tracking & campus administration platform.',
+      items: [
+        {
+          icon: 'classes',
+          title: 'Live Day-Wise Roll Call',
+          desc: 'Class teachers mark Present, Absent or Leave in seconds with real-time sync.',
+        },
+        {
+          icon: 'roster',
+          title: 'Class Incharges & Roster',
+          desc: 'Dedicated daily attendance rosters assigned to each grade section.',
+        },
+        {
+          icon: 'chart',
+          title: 'Yearly Analytics & Attendance Wheel',
+          desc: 'Visual monthly catalogs, day counts, and individual student progress.',
+        },
+      ],
+    },
+    {
+      badge: 'Attendance & Leaves',
+      title: 'Automated Leave Approval',
+      subtitle: 'Students apply with one tap, and approved leaves auto-mark Present.',
+      items: [
+        {
+          icon: 'leave',
+          title: 'Annual Student Quota Limits',
+          desc: 'Track yearly leave usage with policy limits (Sick, Family, Urgent).',
+        },
+        {
+          icon: 'check-circle',
+          title: 'Auto-Present on Approval',
+          desc: 'Accepted leave automatically updates roll call and marks student Present.',
+        },
+        {
+          icon: 'alert',
+          title: 'Instant Absence Alerts',
+          desc: 'Parents & students receive instant notifications if marked absent.',
+        },
+      ],
+    },
+    {
+      badge: 'Multi-School Isolation',
+      title: 'Dedicated Campus Portals',
+      subtitle: 'Each school operates privately with its own Admin, Faculty & Students.',
+      items: [
+        {
+          icon: 'shield',
+          title: 'Zero Data Cross-Talk',
+          desc: 'Complete database isolation between different registered schools.',
+        },
+        {
+          icon: 'lock',
+          title: 'Time Plans & Whole-School Lock',
+          desc: 'Monthly, Yearly, and Lifetime access plans with 1-click lock protection.',
+        },
+        {
+          icon: 'users',
+          title: 'User Capacity Control',
+          desc: 'Enforce custom student and teacher capacity limits per school portal.',
+        },
+      ],
+    },
+    {
+      badge: 'Roadmap & Future',
+      title: 'Milestone Modules Coming Soon',
+      subtitle: 'Exciting new features unlocking in upcoming releases for all schools.',
+      items: [
+        {
+          icon: 'subjects',
+          title: 'Courses & Syllabus Tracker',
+          desc: 'Term study outlines, chapters, worksheets, and teacher notes uploads.',
+        },
+        {
+          icon: 'audit',
+          title: 'Fee Vouchers & Challans',
+          desc: 'Monthly fee receipts, challan generation, and automated dues reminders.',
+        },
+        {
+          icon: 'chart',
+          title: 'Exams, Reports & Timetables',
+          desc: 'Report card generation, term exam grading, and campus bell timetable.',
+        },
+      ],
+    },
+  ];
+
+  const current = slides[slide];
+
   return `
-    <div class="min-h-screen bg-gradient-to-br from-[#061333] via-[#091d4a] to-[#0d2a6b] text-white flex flex-col items-center justify-center p-6 relative overflow-hidden">
-      <div class="absolute inset-0 opacity-20 pointer-events-none" style="background: radial-gradient(circle at 50% 35%, rgba(251,191,36,0.35), transparent 60%);"></div>
-      <div class="relative z-10 flex flex-col items-center text-center max-w-sm w-full space-y-6 animate-splash-logo">
+    <div class="min-h-screen bg-gradient-to-br from-[#061333] via-[#091d4a] to-[#0d2a6b] text-white flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
+      <div class="absolute inset-0 opacity-20 pointer-events-none" style="background: radial-gradient(circle at 50% 30%, rgba(251,191,36,0.35), transparent 60%);"></div>
+
+      <div class="relative z-10 flex flex-col items-center text-center max-w-md w-full space-y-5 animate-enter">
+        <div class="w-full flex items-center justify-between text-xs px-1">
+          <span class="text-amber-300 font-semibold uppercase tracking-wider text-[11px]">${esc(current.badge)}</span>
+          <button type="button" data-action="skip-splash" class="text-slate-300 hover:text-white font-medium cursor-pointer">Skip to Login &rarr;</button>
+        </div>
+
         <div class="relative">
-          <div class="absolute -inset-3 rounded-3xl border border-amber-400/40 animate-pulse-ring"></div>
-          <div class="w-28 h-28 rounded-3xl bg-[#091d4a] p-1 shadow-2xl border-2 border-amber-400/75 overflow-hidden">
-            <img src="${ASSETS.logo}" alt="MarkIt Crest Logo" class="w-full h-full object-cover rounded-2xl" />
+          <div class="w-20 h-20 rounded-2xl bg-[#091d4a] p-1 shadow-2xl border-2 border-amber-400/80 overflow-hidden mx-auto">
+            <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
           </div>
         </div>
-        <div class="space-y-1.5">
-          <h1 class="font-display text-3xl font-extrabold tracking-tight text-white">MarkIt</h1>
-          <p class="text-sm font-medium text-amber-300">School Attendance &amp; Class Portal</p>
-          <p class="text-xs text-slate-300">${state.isAuthenticated ? `Welcome back, ${esc(state.currentUser.nickname || state.currentUser.name)}` : 'Preparing your school portal...'}</p>
+
+        <div class="space-y-1">
+          <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">${esc(current.title)}</h1>
+          <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">${esc(current.subtitle)}</p>
         </div>
-        <div class="w-full space-y-2 pt-2">
-          <div class="w-full h-2 rounded-full bg-white/15 overflow-hidden border border-white/10">
-            <div class="h-full bg-gradient-to-r from-amber-400 to-yellow-300 rounded-full animate-splash-progress"></div>
-          </div>
-          <div class="flex items-center justify-between text-[11px] text-slate-300 font-medium">
-            <span class="inline-flex items-center gap-1.5"><span class="spinner-ring"></span> Loading MarkIt</span>
-            <button type="button" data-action="skip-splash" class="text-amber-300 hover:text-amber-200 underline cursor-pointer">Continue</button>
-          </div>
+
+        <div class="w-full grid grid-cols-1 gap-2.5 text-left">
+          ${current.items
+            .map(
+              (item) => `
+            <div class="p-3.5 rounded-2xl bg-white/8 border border-white/12 flex items-start gap-3">
+              <span class="w-8 h-8 rounded-xl bg-amber-400/15 text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+                ${icon(item.icon as any, 'w-4 h-4')}
+              </span>
+              <div class="min-w-0">
+                <p class="text-xs font-bold text-white">${esc(item.title)}</p>
+                <p class="text-[11px] text-slate-300 leading-normal mt-0.5">${esc(item.desc)}</p>
+              </div>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+
+        <!-- Step Dots Indicator -->
+        <div class="flex items-center justify-center gap-2 pt-1">
+          ${[0, 1, 2, 3]
+            .map(
+              (i) => `
+            <button
+              type="button"
+              data-onboarding-dot="${i}"
+              aria-label="Go to slide ${i + 1}"
+              class="h-2 rounded-full transition-all cursor-pointer ${
+                i === slide ? 'w-6 bg-amber-400' : 'w-2 bg-white/30 hover:bg-white/50'
+              }"
+            ></button>
+          `
+            )
+            .join('')}
+        </div>
+
+        <!-- Carousel Actions -->
+        <div class="w-full flex items-center gap-2.5 pt-1">
+          ${
+            slide > 0
+              ? `<button type="button" data-action="prev-onboarding" class="h-11 px-4 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
+                  ${icon('arrow-left', 'w-4 h-4')}
+                  <span>Back</span>
+                </button>`
+              : ''
+          }
+          <button
+            type="button"
+            data-action="${slide < 3 ? 'next-onboarding' : 'skip-splash'}"
+            class="flex-1 h-11 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition-colors cursor-pointer"
+          >
+            <span>${slide < 3 ? 'Continue' : 'Get Started'}</span>
+            ${icon('chevron-right', 'w-4 h-4')}
+          </button>
         </div>
       </div>
     </div>
@@ -475,14 +633,6 @@ export function renderLoginScreen(state: PortalState): string {
         <div class="flex items-center gap-2">
           <button
             type="button"
-            data-action="open-server-modal"
-            class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            ${icon('refresh', 'w-3.5 h-3.5')}
-            <span>${state.apiBaseUrl ? 'Server Connected' : 'Server'}</span>
-          </button>
-          <button
-            type="button"
             data-action="toggle-theme"
             aria-label="Toggle theme"
             class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
@@ -497,8 +647,7 @@ export function renderLoginScreen(state: PortalState): string {
       ${
         state.backendUnreachable
           ? `<div class="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
-              <span><strong>Backend server needed:</strong> API did not respond with JSON. Make sure Cloudflare Workers (with <code>MARKIT_DO</code>) is deployed, or connect your backend URL via Server.</span>
-              <button type="button" data-action="open-server-modal" class="px-3 py-1 rounded-lg bg-[#0a2463] text-white font-semibold cursor-pointer">Connect Server</button>
+              <span><strong>Connection issue:</strong> Unable to reach the school server right now. Check your internet connection and try again.</span>
             </div>`
           : ''
       }
@@ -510,14 +659,14 @@ export function renderLoginScreen(state: PortalState): string {
             <div class="space-y-1.5">
               <div class="inline-flex items-center gap-2 text-xs font-semibold text-[#0a2463] dark:text-amber-400">
                 ${icon('lock', 'w-3.5 h-3.5')}
-                <span>${showSetupForm ? 'Initial Setup' : 'School Login'}</span>
+                <span>${showSetupForm ? 'Initial Setup' : 'Portal Sign In'}</span>
               </div>
               <h1 class="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">${title}</h1>
               <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 ${
                   showSetupForm
-                    ? 'Fresh database detected — create your Admin & Principal account once to get started.'
-                    : 'Enter your User ID and password to sign in.'
+                    ? 'Create your Admin & Principal account once to get started.'
+                    : 'Enter your User ID and password to access your portal.'
                 }
               </p>
             </div>
@@ -580,6 +729,21 @@ export function renderLoginScreen(state: PortalState): string {
                     </button>
                   </div>
                 </div>
+                ${
+                  state.matchingSchoolsForLogin.length > 0
+                    ? `<div>
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Select Your School</label>
+                        <select name="schoolId" data-action="select-login-school" class="w-full h-11 px-3 rounded-xl border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm">
+                          ${state.matchingSchoolsForLogin
+                            .map(
+                              (s) =>
+                                `<option value="${esc(s.id)}" ${s.id === state.selectedLoginSchoolId ? 'selected' : ''}>${esc(s.name)} (${esc(s.code)})</option>`
+                            )
+                            .join('')}
+                        </select>
+                      </div>`
+                    : ''
+                }
                 <button type="submit" ${state.busyAction === 'login' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-75 disabled:cursor-wait text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm">
                   ${busyBtnContent(state, 'login', `<span>Sign In</span>${icon('chevron-right', 'w-4 h-4 text-amber-400')}`)}
                 </button>
@@ -608,10 +772,19 @@ export function renderLoginScreen(state: PortalState): string {
               <h3 class="font-display text-lg font-bold text-slate-900 dark:text-white">Forgot Password?</h3>
               <button type="button" data-action="close-forgot-modal" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
             </div>
-            <p class="text-xs text-slate-600 dark:text-slate-300">Ask the Admin to approve a password reset for your ID.</p>
+            <p class="text-xs text-slate-600 dark:text-slate-300">Ask your School Admin to approve a password reset for your ID.</p>
             <form id="login-forgot-form" class="space-y-3">
               <input name="userId" required placeholder="Enter your User ID" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
               <input name="reason" placeholder="Short note for Admin (optional)" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+              ${
+                state.matchingSchoolsForLogin.length > 0
+                  ? `<select name="schoolId" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+                      ${state.matchingSchoolsForLogin
+                        .map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (${esc(s.code)})</option>`)
+                        .join('')}
+                    </select>`
+                  : ''
+              }
               <div class="flex gap-2">
                 <button type="submit" class="flex-1 h-10 rounded-xl bg-[#0a2463] text-white text-xs font-semibold cursor-pointer">
                   ${busyBtnContent(state, 'forgot-login', 'Ask Admin to Reset')}
@@ -631,56 +804,23 @@ export function renderLoginScreen(state: PortalState): string {
       `
           : ''
       }
-      ${
-        state.serverModalOpen
-          ? `
-        <div class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
-            <div class="flex items-center justify-between">
-              <h3 class="font-display text-lg font-bold text-slate-900 dark:text-white">Backend Server Connection</h3>
-              <button type="button" data-action="close-server-modal" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
-            </div>
-            <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Enter your deployed MarkIt Node backend URL (e.g. Render, Railway, or Cloud Run) so Netlify connects to the live database and WebSocket sync.
-            </p>
-            <form id="server-config-form" class="space-y-3">
-              <input
-                name="apiBaseUrl"
-                type="url"
-                value="${esc(state.apiBaseUrl)}"
-                placeholder="https://your-markit-backend.onrender.com"
-                class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"
-              />
-              <div class="flex gap-2">
-                <button type="submit" class="flex-1 h-10 rounded-xl bg-[#0a2463] text-white text-xs font-semibold cursor-pointer">
-                  ${busyBtnContent(state, 'save-server-url', 'Save &amp; Test Connection')}
-                </button>
-                <button type="button" data-action="reset-server-url" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                  Reset
-                </button>
-              </div>
-            </form>
-            ${
-              state.serverTestMessage
-                ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200">${esc(state.serverTestMessage)}</div>`
-                : ''
-            }
-          </div>
-        </div>
-      `
-          : ''
-      }
     </div>
   `;
 }
 
 function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> {
+  if (role === 'superadmin') {
+    return [
+      { id: 'schools', label: 'All Schools', shortLabel: 'Schools', iconName: 'overview' },
+      { id: 'create', label: 'Add School', shortLabel: 'Add', iconName: 'user-plus' },
+    ];
+  }
   if (role === 'admin') {
     return [
       { id: 'overview', label: 'Dashboard', shortLabel: 'Home', iconName: 'overview' },
       { id: 'registry', label: "Today's Attendance", shortLabel: 'Today', iconName: 'classes' },
       { id: 'analytics', label: 'Yearly Attendance', shortLabel: 'Yearly', iconName: 'chart' },
-      { id: 'reports', label: 'Leaves & Activity', shortLabel: 'Leaves', iconName: 'audit' },
+      { id: 'reports', label: 'Leaves & Settings', shortLabel: 'Leaves', iconName: 'audit' },
       { id: 'directory', label: 'Users & Passwords', shortLabel: 'Users', iconName: 'directory' },
       { id: 'incharges', label: 'Class Teachers', shortLabel: 'Teachers', iconName: 'roster' },
       { id: 'subjects', label: 'Class Subjects', shortLabel: 'Subjects', iconName: 'subjects' },
@@ -824,35 +964,44 @@ function renderLockedModulesGrid(): string {
 export function renderAppShell(state: PortalState): string {
   const role = state.currentUser.role;
   const navItems = getNavItems(role);
-  const activeTab = role === 'admin' ? state.adminTab : role === 'teacher' ? state.teacherTab : state.studentTab;
+  const activeTab =
+    role === 'superadmin'
+      ? state.superAdminTab
+      : role === 'admin'
+      ? state.adminTab
+      : role === 'teacher'
+      ? state.teacherTab
+      : state.studentTab;
   const unreadCount = state.notifications.filter((n) => !n.read).length;
   const displayName = state.currentUser.nickname || state.currentUser.name;
+  const schoolName =
+    state.currentUser.schoolName || state.currentUser.campusName || 'MarkIt School Portal';
 
   const roleHeaderTitle =
-    role === 'admin'
-      ? 'Admin & Principal'
+    role === 'superadmin'
+      ? 'Super Admin Control'
+      : role === 'admin'
+      ? schoolName
       : role === 'teacher'
-      ? 'Teacher Portal'
-      : 'Student Portal';
+      ? `${schoolName} · Teacher Portal`
+      : `${schoolName} · Student Portal`;
 
   const roleSubtitle =
-    role === 'admin'
-      ? 'School Administration'
-      : role === 'teacher'
-      ? 'Teacher Workspace'
-      : 'Student Workspace';
+    role === 'superadmin'
+      ? 'Multi-School Platform'
+      : schoolName;
 
   const sidebarContent = `
     <div class="h-full flex flex-col justify-between p-4 overflow-y-auto">
       <div>
         <div class="flex items-center justify-between gap-2 px-2 py-1.5">
-          <div class="flex items-center gap-3">
+          <div class="flex items-center gap-3 min-w-0">
             <div class="w-9 h-9 rounded-xl bg-[#091d4a] p-0.5 border border-amber-400/60 overflow-hidden shrink-0">
               <img src="${ASSETS.logo}" alt="MarkIt" class="w-full h-full object-cover rounded-lg" />
             </div>
-            <div>
-              <span class="font-display font-bold text-base text-white block leading-tight">MarkIt</span>
-              <span class="text-[11px] font-medium text-amber-300/90 block">${roleSubtitle}</span>
+            <div class="min-w-0">
+              <span class="font-display font-bold text-sm text-white block leading-tight truncate">${esc(role === 'superadmin' ? 'MarkIt Owner' : schoolName)}</span>
+              <span class="text-[11px] font-medium text-amber-300/90 block truncate">${esc(role === 'superadmin' ? roleSubtitle : `${state.currentUser.campusCode} · ${role === 'admin' ? 'Admin' : role === 'teacher' ? 'Teacher' : 'Student'}`)}</span>
             </div>
           </div>
           <button
@@ -998,7 +1147,9 @@ export function renderAppShell(state: PortalState): string {
   `;
 
   let bodyHtml = '';
-  if (role === 'admin') {
+  if (role === 'superadmin') {
+    bodyHtml = renderSuperAdminContent(state);
+  } else if (role === 'admin') {
     bodyHtml = renderAdminContent(state);
   } else if (role === 'teacher') {
     bodyHtml = renderTeacherContent(state);
@@ -1029,6 +1180,8 @@ export function renderAppShell(state: PortalState): string {
 
       ${renderNotificationDrawer(state)}
       ${renderLockedModuleModal(state)}
+      ${renderFactoryResetModal(state)}
+      ${renderEditSchoolModal(state)}
 
       <div class="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#070d1b]">
         <header class="topbar-suited sticky top-0 z-30 h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
@@ -1043,7 +1196,7 @@ export function renderAppShell(state: PortalState): string {
             </button>
             <div class="min-w-0">
               <h1 class="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                ${roleHeaderTitle}
+                ${esc(roleHeaderTitle)}
               </h1>
               <p class="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 ${esc(displayName)} · ${esc(state.selectedDate)}
@@ -1052,7 +1205,9 @@ export function renderAppShell(state: PortalState): string {
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
-            <button
+            ${
+              role !== 'superadmin'
+                ? `<button
               type="button"
               data-action="open-notif-panel"
               title="Open Notifications"
@@ -1065,7 +1220,9 @@ export function renderAppShell(state: PortalState): string {
                   ? `<span class="px-1.5 py-0.5 rounded-md bg-[#0a2463] text-amber-300 text-[10px] font-bold tabular-nums">${unreadCount}</span>`
                   : ''
               }
-            </button>
+            </button>`
+                : ''
+            }
             <button
               type="button"
               data-action="toggle-theme"
@@ -1257,8 +1414,8 @@ function renderAdminContent(state: PortalState): string {
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Today's School Summary</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Simple day-wise overview for ${esc(state.selectedDate)} · ${pendingLeavesCount} leave request(s) waiting</p>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · Summary</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Simple day-wise overview for ${esc(state.selectedDate)} · ${pendingLeavesCount} leave request(s) waiting${state.currentUser.schoolExpiresAt ? ` · Access valid until ${esc(state.currentUser.schoolExpiresAt.slice(0, 10))}` : ''}</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
           <button type="button" data-nav-tab="analytics" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
@@ -2349,6 +2506,17 @@ function renderAdminContent(state: PortalState): string {
       </div>
     </div>
 
+    <div class="card-surface p-5 border-red-200 dark:border-red-900/60 bg-red-50/35 dark:bg-red-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div>
+        <h3 class="font-display text-base font-bold text-red-900 dark:text-red-200">Reset School to Brand New</h3>
+        <p class="text-xs text-red-700 dark:text-red-300/90 mt-0.5">Deletes every Teacher ID &amp; password, every Student ID &amp; password, all attendance history, leaves, and subjects. Only your Principal Admin account stays.</p>
+      </div>
+      <button type="button" data-action="open-factory-reset-modal" class="h-10 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
+        ${icon('trash', 'w-4 h-4')}
+        <span>Reset Everything</span>
+      </button>
+    </div>
+
     <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div>
         <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Yearly Student Leave Limit</h3>
@@ -2618,7 +2786,7 @@ function renderTeacherContent(state: PortalState): string {
     ${renderDatePickerBar(state)}
     <div class="flex items-center justify-between gap-3 flex-wrap">
       <div>
-        <h2 class="font-display text-xl font-bold">My Daily Attendance Classes (${myClasses.length})</h2>
+        <h2 class="font-display text-xl font-bold">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · Daily Roll Call (${myClasses.length})</h2>
         <p class="text-xs text-slate-500 mt-0.5">As Class Teacher, you take one daily roll call for your assigned class(es)</p>
       </div>
       ${
@@ -2796,10 +2964,22 @@ function renderStudentContent(state: PortalState): string {
   const maxLeaves = quota?.limit ?? ys?.annualLeaveLimit ?? state.annualLeaveLimit ?? DEFAULT_ANNUAL_LEAVE_LIMIT;
 
   return `
-    <div class="card-surface p-5 flex items-center justify-between gap-4">
+    <div class="card-surface p-6 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg border border-amber-400/40">
+      <div class="space-y-1">
+        <span class="px-2.5 py-1 rounded-full bg-amber-400 text-[#071947] text-xs font-extrabold uppercase tracking-wider inline-block">Assigned Class Portal</span>
+        <h2 class="font-display text-3xl font-extrabold tracking-tight text-white">${esc(state.currentUser.className || 'Student Class')}</h2>
+        <p class="text-xs text-slate-200">Student ID: <span class="font-mono font-bold text-amber-300">${esc(state.currentUser.id)}</span> · School: ${esc(state.currentUser.schoolName || state.currentUser.campusName)}</p>
+      </div>
+      <div class="text-left sm:text-right shrink-0">
+        <span class="text-xs text-slate-300 block font-medium">Attendance Rate</span>
+        <span class="font-display text-3xl font-extrabold text-amber-400 tabular-nums">${rate}%</span>
+      </div>
+    </div>
+
+    <div class="card-surface p-4 flex items-center justify-between gap-4">
       <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Hello, ${esc(greetingName)}</h2>
-        <p class="text-xs text-slate-500 mt-0.5">${esc(state.currentUser.className || state.currentUser.subtitle)} · ${esc(state.currentUser.id)} · Leave Quota: ${usedLeaves}/${maxLeaves} used</p>
+        <h2 class="font-display text-lg font-bold text-slate-900 dark:text-white">Hello, ${esc(greetingName)}</h2>
+        <p class="text-xs text-slate-500 mt-0.5">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · ${esc(state.currentUser.className || state.currentUser.subtitle)} · Leave Quota: ${usedLeaves}/${maxLeaves} used</p>
       </div>
       <div class="text-right">
         <span class="text-[11px] text-slate-500 block">Day-Wise Rate</span>
@@ -2923,6 +3103,420 @@ function renderPasswordProfile(state: PortalState): string {
           <p class="text-slate-500 dark:text-slate-400 mt-0.5">This device sends private alerts only for <span class="font-mono font-semibold">${esc(state.currentUser.id)}</span>.</p>
         </div>
         <span class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] shrink-0">Active</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderFactoryResetModal(state: PortalState): string {
+  if (!state.factoryResetModalOpen) return '';
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <span class="w-9 h-9 rounded-xl bg-red-100 dark:bg-red-950 text-red-600 dark:text-red-300 flex items-center justify-center">
+              ${icon('alert', 'w-4 h-4')}
+            </span>
+            <div>
+              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Confirm Complete Reset</h3>
+              <p class="text-[11px] text-slate-500">${esc(state.currentUser.schoolName || state.currentUser.campusName)}</p>
+            </div>
+          </div>
+          <button type="button" data-action="close-factory-reset-modal" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+        </div>
+        <div class="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-200 leading-relaxed">
+          This permanently removes all Teachers, all Students (their IDs &amp; passwords), all daily attendance records, leaves, subjects, and notifications for this school. Only your Admin login stays active.
+        </div>
+        <form id="factory-reset-form" class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Type <span class="font-mono font-bold text-red-600">RESET</span> to confirm</label>
+            <input name="confirmText" required autocomplete="off" placeholder="RESET" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+          </div>
+          <div class="flex gap-2">
+            <button type="button" data-action="close-factory-reset-modal" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" ${state.busyAction === 'factory-reset' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer">
+              ${busyBtnContent(state, 'factory-reset', 'Wipe &amp; Reset All')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function formatSchoolExpiryLabel(school: SchoolTenant): {
+  label: string;
+  tone: 'active' | 'locked' | 'expired';
+  planSummary: string;
+} {
+  const isExpired =
+    school.expiresAt !== null &&
+    Number.isFinite(Date.parse(school.expiresAt)) &&
+    Date.now() > Date.parse(school.expiresAt);
+  const planTitle =
+    school.planType === 'lifetime'
+      ? 'Lifetime'
+      : school.planType === 'yearly'
+      ? 'Yearly'
+      : school.planType === 'monthly'
+      ? 'Monthly'
+      : 'Custom';
+
+  if (school.isLocked) {
+    return {
+      label: 'Locked (Whole School Blocked)',
+      tone: 'locked',
+      planSummary: `${planTitle}${school.expiresAt ? ` · Until ${school.expiresAt.slice(0, 10)}` : ' · Unlimited'}`,
+    };
+  }
+  if (isExpired && school.expiresAt) {
+    return {
+      label: `Expired (${school.expiresAt.slice(0, 10)})`,
+      tone: 'expired',
+      planSummary: `${planTitle} · Renewal Needed`,
+    };
+  }
+  if (!school.expiresAt) {
+    return { label: 'Active · Lifetime', tone: 'active', planSummary: 'Unlimited Access' };
+  }
+  const daysLeft = Math.max(0, Math.ceil((Date.parse(school.expiresAt) - Date.now()) / 86_400_000));
+  return {
+    label: `Active · ${daysLeft}d left`,
+    tone: 'active',
+    planSummary: `${planTitle} · Expires ${school.expiresAt.slice(0, 10)}`,
+  };
+}
+
+function renderSuperAdminContent(state: PortalState): string {
+  const overview = state.superAdminOverview;
+  const schools = overview?.schools || [];
+  const totals = overview?.totals || {
+    totalSchools: schools.length,
+    activeSchools: schools.length,
+    lockedSchools: 0,
+    expiredSchools: 0,
+    totalTeachers: 0,
+    totalStudents: 0,
+  };
+
+  if (state.superAdminTab === 'create') {
+    return `
+      <div class="max-w-2xl space-y-5">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Provision New School Portal</h2>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Each school gets its own isolated Admin, Teacher &amp; Student portal with zero shared records.</p>
+          </div>
+          <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('arrow-left', 'w-4 h-4')}
+            <span>All Schools</span>
+          </button>
+        </div>
+
+        <form id="superadmin-create-school-form" class="card-surface p-6 space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Name *</label>
+              <input name="name" required minlength="2" placeholder="e.g. Beacon Light Academy" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Code (optional)</label>
+              <input name="code" placeholder="e.g. BLA-02" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal / Admin Name *</label>
+              <input name="principalName" required minlength="2" placeholder="e.g. Mrs. Nadia Farooq" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Login ID *</label>
+              <input name="adminId" required minlength="3" placeholder="e.g. beacon_admin" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Password *</label>
+              <input name="adminPassword" type="text" required minlength="4" placeholder="Minimum 4 characters" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Starter Campus Mode</label>
+              <select name="seedMode" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                <option value="empty">Fresh Empty School (0 Teachers, 0 Students)</option>
+                <option value="demo">Sample Starter School (Demo Faculty &amp; Classes)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Access Plan Duration *</label>
+              <select name="planType" data-action="create-plan-change" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                <option value="monthly" ${state.createSchoolPlanType === 'monthly' ? 'selected' : ''}>Monthly (30 Days)</option>
+                <option value="yearly" ${state.createSchoolPlanType === 'yearly' ? 'selected' : ''}>Yearly (365 Days)</option>
+                <option value="custom" ${state.createSchoolPlanType === 'custom' ? 'selected' : ''}>Custom Days</option>
+                <option value="lifetime" ${state.createSchoolPlanType === 'lifetime' ? 'selected' : ''}>Lifetime (No Expiry)</option>
+              </select>
+            </div>
+            ${
+              state.createSchoolPlanType === 'custom'
+                ? `<div>
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Number of Days</label>
+                    <input name="customDays" type="number" min="1" max="3650" value="${state.createSchoolCustomDays}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+                  </div>`
+                : `<div class="flex items-end pb-1">
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400">When expired or locked, Admin, Teachers &amp; Students of that school cannot access the portal.</p>
+                  </div>`
+            }
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Students Capacity *</label>
+              <input name="maxStudents" type="number" min="10" max="10000" value="500" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <p class="text-[10px] text-slate-400 mt-0.5">Enforces maximum student enrollments.</p>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Teachers Capacity *</label>
+              <input name="maxTeachers" type="number" min="1" max="1000" value="50" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <p class="text-[10px] text-slate-400 mt-0.5">Enforces maximum faculty accounts.</p>
+            </div>
+          </div>
+
+          <button type="submit" ${state.busyAction === 'create-school' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
+            ${busyBtnContent(state, 'create-school', 'Create Isolated School Portal')}
+          </button>
+        </form>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Multi-School Platform Control</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Grant time-bound access, manage school portals, and lock or unlock an entire school anytime.</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button type="button" data-action="refresh-superadmin" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+          ${icon('refresh', 'w-4 h-4')}
+          <span>Refresh</span>
+        </button>
+        <button type="button" data-nav-tab="create" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+          ${icon('user-plus', 'w-4 h-4 text-amber-400')}
+          <span>Add School</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+      <div class="card-surface p-4 flex items-start justify-between gap-2">
+        <div>
+          <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Total Schools</span>
+          <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${totals.totalSchools}</p>
+        </div>
+        <div class="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-[#0a2463] dark:text-amber-400 flex items-center justify-center shrink-0">
+          ${icon('overview', 'w-4 h-4')}
+        </div>
+      </div>
+      <div class="card-surface p-4 flex items-start justify-between gap-2">
+        <div>
+          <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Active Portals</span>
+          <p class="font-display text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">${totals.activeSchools}</p>
+        </div>
+        <div class="w-9 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+          ${icon('check-circle', 'w-4 h-4')}
+        </div>
+      </div>
+      <div class="card-surface p-4 flex items-start justify-between gap-2">
+        <div>
+          <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Locked / Expired</span>
+          <p class="font-display text-2xl font-bold text-red-600 dark:text-red-400 mt-1 tabular-nums">${totals.lockedSchools + totals.expiredSchools}</p>
+        </div>
+        <div class="w-9 h-9 rounded-lg bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+          ${icon('lock', 'w-4 h-4')}
+        </div>
+      </div>
+      <div class="card-surface p-4 flex items-start justify-between gap-2">
+        <div>
+          <span class="text-xs font-medium text-slate-500 dark:text-slate-400">All Enrolled Users</span>
+          <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${totals.totalStudents + totals.totalTeachers}</p>
+        </div>
+        <div class="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-[#0a2463] dark:text-amber-400 flex items-center justify-center shrink-0">
+          ${icon('users', 'w-4 h-4')}
+        </div>
+      </div>
+    </div>
+
+    <div class="space-y-3">
+      ${schools.length === 0
+        ? `
+        <div class="card-surface p-8 text-center space-y-3">
+          <div class="w-12 h-12 rounded-2xl bg-amber-400/10 text-amber-500 mx-auto flex items-center justify-center">
+            ${icon('overview', 'w-6 h-6')}
+          </div>
+          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Schools Loaded</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Click Refresh to synchronize with the server, or Add School to provision your first isolated campus portal.</p>
+          <div class="flex items-center justify-center gap-2 pt-1">
+            <button type="button" data-action="refresh-superadmin" class="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Refresh</button>
+            <button type="button" data-nav-tab="create" class="h-9 px-4 rounded-xl bg-[#0a2463] text-white text-xs font-semibold cursor-pointer">+ Add School</button>
+          </div>
+        </div>
+        `
+        : schools
+            .map((school) => {
+              const status = formatSchoolExpiryLabel(school);
+              const statusClass =
+                status.tone === 'active'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : status.tone === 'locked'
+                  ? 'text-red-700 dark:text-red-400'
+                  : 'text-amber-700 dark:text-amber-400';
+
+              return `
+            <div class="card-surface p-5 space-y-4">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div class="space-y-1 min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="font-display text-base font-bold text-slate-900 dark:text-white truncate">${esc(school.name)}</h3>
+                    <span class="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">${esc(school.code)}</span>
+                  </div>
+                  <p class="text-xs text-slate-600 dark:text-slate-300">
+                    Principal: <strong>${esc(school.principalName)}</strong> · Admin Login ID: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span>
+                  </p>
+                  <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs pt-0.5">
+                    <span class="font-semibold ${statusClass}">${esc(status.label)}</span>
+                    <span class="text-slate-500 dark:text-slate-400">${esc(status.planSummary)}</span>
+                    <span class="text-slate-600 dark:text-slate-300 tabular-nums">Capacity: ${school.teacherCount ?? 0}/${school.maxTeachers ?? 50} Teachers · ${school.studentCount ?? 0}/${school.maxStudents ?? 500} Students</span>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-toggle-school-lock="${esc(school.id)}"
+                    data-next-lock="${school.isLocked ? 'false' : 'true'}"
+                    class="h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      school.isLocked
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        : 'bg-red-600 hover:bg-red-700 text-white'
+                    }"
+                  >
+                    ${icon('lock', 'w-3.5 h-3.5')}
+                    <span>${school.isLocked ? 'Unlock School' : 'Lock Whole School'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-extend-school="${esc(school.id)}"
+                    data-extend-days="30"
+                    class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-semibold cursor-pointer"
+                  >
+                    +30 Days
+                  </button>
+                  <button
+                    type="button"
+                    data-extend-school="${esc(school.id)}"
+                    data-extend-days="365"
+                    class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-semibold cursor-pointer"
+                  >
+                    +1 Year
+                  </button>
+                  <button
+                    type="button"
+                    data-edit-school="${esc(school.id)}"
+                    class="h-9 px-3.5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Manage / Password
+                  </button>
+                </div>
+              </div>
+            </div>
+          `;
+            })
+            .join('')}
+    </div>
+  `;
+}
+
+function renderEditSchoolModal(state: PortalState): string {
+  const s = state.editingSchool;
+  if (!s) return '';
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+      <div class="w-full max-w-lg card-surface p-6 space-y-4 animate-enter max-h-[90vh] overflow-y-auto">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Manage School · ${esc(s.name)}</h3>
+            <p class="text-[11px] text-slate-500 font-mono">${esc(s.code)} · ${esc(s.id)}</p>
+          </div>
+          <button type="button" data-action="close-edit-school" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+        </div>
+
+        <form id="superadmin-edit-school-form" class="space-y-3">
+          <input type="hidden" name="schoolId" value="${esc(s.id)}" />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Name</label>
+              <input name="name" value="${esc(s.name)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Code</label>
+              <input name="code" value="${esc(s.code)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal Name</label>
+              <input name="principalName" value="${esc(s.principalName)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Login ID</label>
+              <input name="adminId" value="${esc(s.adminId)}" required minlength="3" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">New Admin Password (optional)</label>
+              <input name="adminPassword" type="text" minlength="4" placeholder="Leave blank to keep current" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Reset Plan Duration</label>
+              <select name="planType" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                <option value="">Keep current expiry</option>
+                <option value="monthly">Set Monthly (30 Days from now)</option>
+                <option value="yearly">Set Yearly (365 Days from now)</option>
+                <option value="lifetime">Set Lifetime (No Expiry)</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Students Limit</label>
+              <input name="maxStudents" type="number" min="10" max="10000" value="${s.maxStudents ?? 500}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Teachers Limit</label>
+              <input name="maxTeachers" type="number" min="1" max="1000" value="${s.maxTeachers ?? 50}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Lock Notice (shown if locked)</label>
+            <input name="lockReason" value="${esc(s.lockReason || '')}" placeholder="e.g. Subscription paused by Super Admin" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+          </div>
+          <div class="flex flex-wrap items-center gap-2 pt-2">
+            <button type="submit" ${state.busyAction === 'edit-school' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
+              ${busyBtnContent(state, 'edit-school', 'Save School Changes')}
+            </button>
+            ${
+              s.id !== 'school-main'
+                ? `<button type="button" data-delete-school="${esc(s.id)}" class="h-10 px-3.5 rounded-xl border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-semibold cursor-pointer">Delete School</button>`
+                : ''
+            }
+          </div>
+        </form>
       </div>
     </div>
   `;

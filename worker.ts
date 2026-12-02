@@ -6,7 +6,12 @@ import {
   type PushAlertPayload,
   toUserProfile,
 } from './server/apiHandler.ts';
-import { MarkItStore, type PersistedSession, type StorePersistence } from './server/store.ts';
+import {
+  getTenantBlockStatus,
+  MarkItMultiTenantManager,
+  SUPERADMIN_SCHOOL_ID,
+} from './server/multiTenant.ts';
+import { type PersistedSession, type StorePersistence } from './server/store.ts';
 
 interface CfWebSocket extends WebSocket {
   accept(): void;
@@ -61,6 +66,7 @@ export interface Env {
 
 interface WsAttachment {
   token: string;
+  schoolId: string;
   dateKey?: string;
 }
 
@@ -69,7 +75,7 @@ const CHUNK_SIZE = 500_000;
 export class MarkItDurableObject {
   private ctx: CfDurableObjectState;
   private env: Env;
-  private store!: MarkItStore;
+  private manager!: MarkItMultiTenantManager;
 
   constructor(ctx: CfDurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -118,9 +124,25 @@ export class MarkItDurableObject {
             json
           );
         },
+        loadKey: (key: string) => {
+          const rows = this.ctx.storage.sql
+            .exec<{ v: string }>('SELECT v FROM store_kv WHERE k = ?', key)
+            .toArray();
+          return rows.length ? rows[0].v : null;
+        },
+        saveKey: (key: string, json: string) => {
+          this.ctx.storage.sql.exec(
+            'INSERT OR REPLACE INTO store_kv (k, v) VALUES (?, ?)',
+            key,
+            json
+          );
+        },
+        deleteKey: (key: string) => {
+          this.ctx.storage.sql.exec('DELETE FROM store_kv WHERE k = ?', key);
+        },
       };
 
-      this.store = new MarkItStore({
+      this.manager = new MarkItMultiTenantManager({
         persistence,
         adminPasscode: env.ADMIN_PASSCODE || '',
       });
@@ -128,15 +150,20 @@ export class MarkItDurableObject {
   }
 
   private broadcastWorkspaceSync = (
+    schoolId: string,
     eventSummary?: { kind: string; message: string },
     pushAlert?: PushAlertPayload
   ) => {
+    const tenant = this.manager.getSchoolById(schoolId);
+    const store = this.manager.getSchoolStore(schoolId);
+    if (!tenant || !store) return;
+
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as WsAttachment | null;
-      if (!att?.token) continue;
-      const session = this.store.getSession(att.token);
-      if (!session) continue;
-      const userRecord = this.store.getUserById(session.userId);
+      if (!att?.token || att.schoolId !== schoolId) continue;
+      const session = this.manager.getSession(att.token);
+      if (!session || session.schoolId !== schoolId) continue;
+      const userRecord = store.getUserById(session.userId);
       if (!userRecord) continue;
       const matchedPush = doesPushMatchUser(pushAlert, userRecord)
         ? { title: pushAlert!.title, body: pushAlert!.body }
@@ -147,8 +174,8 @@ export class MarkItDurableObject {
             type: 'workspace:sync',
             event: eventSummary || null,
             pushAlert: matchedPush,
-            user: toUserProfile(userRecord),
-            workspace: this.store.getWorkspaceForUser(
+            user: toUserProfile(userRecord, tenant),
+            workspace: store.getWorkspaceForUser(
               userRecord,
               att.dateKey || session.dateKey,
               undefined,
@@ -156,6 +183,25 @@ export class MarkItDurableObject {
             ),
           })
         );
+      } catch {
+        // ignore closed sockets
+      }
+    }
+  };
+
+  private handleSchoolLocked = (schoolId: string, reason: string) => {
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      if (!att || att.schoolId !== schoolId) continue;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'school:locked',
+            error: reason,
+            schoolLocked: true,
+          })
+        );
+        ws.close(4003, 'School locked');
       } catch {
         // ignore closed sockets
       }
@@ -180,31 +226,77 @@ export class MarkItDurableObject {
         }
         const token = url.searchParams.get('token') || '';
         const dateKeyParam = url.searchParams.get('dateKey') || undefined;
-        const session: PersistedSession | undefined = this.store.getSession(token);
+        const session: PersistedSession | undefined = this.manager.getSession(token);
         if (!session) {
           return new Response('Unauthorized', { status: 401 });
         }
 
-        const pair = new WebSocketPair();
-        const client = pair[0];
-        const server = pair[1];
         const resolvedDate =
           dateKeyParam && /^\d{4}-\d{2}-\d{2}$/.test(dateKeyParam)
             ? dateKeyParam
             : session.dateKey;
 
-        this.ctx.acceptWebSocket(server);
-        server.serializeAttachment({ token, dateKey: resolvedDate } satisfies WsAttachment);
+        if (session.role === 'superadmin' || session.schoolId === SUPERADMIN_SCHOOL_ID) {
+          const pair = new WebSocketPair();
+          const client = pair[0];
+          const server = pair[1];
+          this.ctx.acceptWebSocket(server);
+          server.serializeAttachment({
+            token,
+            schoolId: SUPERADMIN_SCHOOL_ID,
+            dateKey: resolvedDate,
+          } satisfies WsAttachment);
+          server.send(
+            JSON.stringify({
+              type: 'workspace:sync',
+              event: null,
+              pushAlert: null,
+              user: this.manager.toSuperAdminProfile(),
+              workspace: this.manager.getSuperAdminWorkspace(),
+            })
+          );
+          return new Response(null, { status: 101, webSocket: client } as ResponseInit & {
+            webSocket: WebSocket;
+          });
+        }
 
-        const userRecord = this.store.getUserById(session.userId);
+        const schoolId = session.schoolId || 'school-main';
+        const tenant = this.manager.getSchoolById(schoolId);
+        const store = tenant ? this.manager.getSchoolStore(tenant.id) : null;
+        if (!tenant || !store) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+        const block = getTenantBlockStatus(tenant);
+        if (block.blocked) {
+          return new Response(
+            JSON.stringify({ error: block.reason, schoolLocked: true }),
+            {
+              status: 403,
+              headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors },
+            }
+          );
+        }
+
+        const pair = new WebSocketPair();
+        const client = pair[0];
+        const server = pair[1];
+
+        this.ctx.acceptWebSocket(server);
+        server.serializeAttachment({
+          token,
+          schoolId: tenant.id,
+          dateKey: resolvedDate,
+        } satisfies WsAttachment);
+
+        const userRecord = store.getUserById(session.userId);
         if (userRecord) {
           server.send(
             JSON.stringify({
               type: 'workspace:sync',
               event: null,
               pushAlert: null,
-              user: toUserProfile(userRecord),
-              workspace: this.store.getWorkspaceForUser(userRecord, resolvedDate, undefined, {
+              user: toUserProfile(userRecord, tenant),
+              workspace: store.getWorkspaceForUser(userRecord, resolvedDate, undefined, {
                 includeYearAnalytics: false,
               }),
             })
@@ -217,8 +309,9 @@ export class MarkItDurableObject {
       }
 
       const apiResponse = await handleMarkItApi(request, {
-        store: this.store,
+        manager: this.manager,
         broadcastWorkspaceSync: this.broadcastWorkspaceSync,
+        onSchoolLocked: this.handleSchoolLocked,
         scheduleBackgroundTask: (promise) => this.ctx.waitUntil?.(promise),
         allowedOriginsEnv: this.env.ALLOWED_ORIGINS,
         appUrlEnv: this.env.APP_URL,
@@ -247,20 +340,44 @@ export class MarkItDurableObject {
       const msg = JSON.parse(text) as { type?: string; dateKey?: string };
       const att = ws.deserializeAttachment() as WsAttachment | null;
       if (!att?.token) return;
-      const session = this.store.getSession(att.token);
-      if (!session) return;
+      const session = this.manager.getSession(att.token);
+      if (!session || session.schoolId === SUPERADMIN_SCHOOL_ID) return;
+
+      const tenant = this.manager.getSchoolById(att.schoolId);
+      const store = tenant ? this.manager.getSchoolStore(tenant.id) : null;
+      if (!tenant || !store) return;
+
+      const block = getTenantBlockStatus(tenant);
+      if (block.blocked) {
+        ws.send(
+          JSON.stringify({
+            type: 'school:locked',
+            error: block.reason,
+            schoolLocked: true,
+          })
+        );
+        ws.close(4003, 'School locked');
+        return;
+      }
+
       if (msg.type === 'set-date' && msg.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(msg.dateKey)) {
-        this.store.updateSessionDate(session.token, msg.dateKey);
-        ws.serializeAttachment({ token: att.token, dateKey: msg.dateKey } satisfies WsAttachment);
-        const u = this.store.getUserById(session.userId);
+        this.manager.updateSessionDate(session.token, msg.dateKey);
+        ws.serializeAttachment({
+          token: att.token,
+          schoolId: att.schoolId,
+          dateKey: msg.dateKey,
+        } satisfies WsAttachment);
+        const u = store.getUserById(session.userId);
         if (u) {
           ws.send(
             JSON.stringify({
               type: 'workspace:sync',
               event: null,
               pushAlert: null,
-              user: toUserProfile(u),
-              workspace: this.store.getWorkspaceForUser(u, msg.dateKey),
+              user: toUserProfile(u, tenant),
+              workspace: store.getWorkspaceForUser(u, msg.dateKey, undefined, {
+                includeYearAnalytics: false,
+              }),
             })
           );
         }
