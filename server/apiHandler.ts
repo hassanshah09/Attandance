@@ -23,6 +23,7 @@ export interface ApiContext {
   onUserIdRedirects?: (redirectMap: Map<string, string>) => void;
   allowedOriginsEnv?: string;
   appUrlEnv?: string;
+  storageMode?: string;
 }
 
 export function toUserProfile(u: StoredUserRecord): UserProfile {
@@ -189,7 +190,14 @@ function requireRole(
 }
 
 export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
-  const { store, broadcastWorkspaceSync, onUserIdRedirects, allowedOriginsEnv, appUrlEnv } = ctx;
+  const {
+    store,
+    broadcastWorkspaceSync,
+    onUserIdRedirects,
+    allowedOriginsEnv,
+    appUrlEnv,
+    storageMode = 'node-json',
+  } = ctx;
   const origin = req.headers.get('origin');
   const cors = buildCorsHeaders(origin, allowedOriginsEnv, appUrlEnv);
 
@@ -206,6 +214,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         ok: true,
         dbReady: true,
+        storage: storageMode,
         adminSetupRequired: store.isAdminSetupRequired(),
         time: new Date().toISOString(),
       },

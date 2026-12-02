@@ -1,6 +1,6 @@
 name = "attandance"
 main = "worker.ts"
-compatibility_date = "2024-11-01"
+compatibility_date = "2025-04-01"
 compatibility_flags = ["nodejs_compat"]
 
 [assets]
@@ -18,4 +18,4 @@ tag = "v1"
 new_sqlite_classes = ["MarkItDurableObject"]
 
 # Optional: configure ADMIN_PASSCODE or ALLOWED_ORIGINS in Cloudflare Dashboard
-# -> Workers & Pages -> markit-campus -> Settings -> Variables and Secrets
+# -> Workers & Pages -> attandance -> Settings -> Variables and Secrets

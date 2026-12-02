@@ -546,23 +546,20 @@ function buildSeededHistoricalAttendance(baseClasses: ClassSection[], todayKey: 
   const year = todayDt.getFullYear();
   const currentMonthIdx = todayDt.getMonth(); // 0..11
 
-  // Seed realistic past monthly school days in current year (prior to today) so yearly graphs have real initial records
+  // Seed 1 representative past school day per month in current year so yearly graphs work immediately while keeping cold-start fast
   const sampleDates: string[] = [];
   for (let m = 0; m <= currentMonthIdx; m++) {
-    const candidateDays = [5, 12, 20];
-    for (const day of candidateDays) {
-      const dt = new Date(year, m, day, 12, 0, 0);
-      if (dt < todayDt && dt.getDay() !== 0) {
-        const yStr = dt.getFullYear();
-        const mStr = String(dt.getMonth() + 1).padStart(2, '0');
-        const dStr = String(dt.getDate()).padStart(2, '0');
-        sampleDates.push(`${yStr}-${mStr}-${dStr}`);
-      }
+    const dt = new Date(year, m, 15, 12, 0, 0);
+    if (dt.getDay() === 0) dt.setDate(16);
+    if (dt < todayDt) {
+      const yStr = dt.getFullYear();
+      const mStr = String(dt.getMonth() + 1).padStart(2, '0');
+      const dStr = String(dt.getDate()).padStart(2, '0');
+      sampleDates.push(`${yStr}-${mStr}-${dStr}`);
     }
   }
-  // Always keep at least 6 recent days prior to today (if early January)
-  if (sampleDates.length < 4) {
-    for (let offset = 1; offset <= 6; offset++) {
+  if (sampleDates.length < 3) {
+    for (let offset = 1; offset <= 4; offset++) {
       const dt = new Date(todayDt.getTime());
       dt.setDate(dt.getDate() - offset);
       if (dt.getDay() === 0) continue;
@@ -576,7 +573,7 @@ function buildSeededHistoricalAttendance(baseClasses: ClassSection[], todayKey: 
       ...cls,
       status: 'marked' as const,
       submittedTime: '08:25 AM',
-      submittedAtMs: new Date(`${dKey}T08:25:00`).getTime(),
+      submittedAtMs: Date.now() - (dayIdx + 1) * 86_400_000,
       lastSyncedAt: '08:25 AM',
       students: cls.students.map((stu, stuIdx) => {
         const hash = (dayIdx * 7 + clsIdx * 3 + stuIdx * 11) % 20;

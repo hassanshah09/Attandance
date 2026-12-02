@@ -195,6 +195,7 @@ export class MarkItDurableObject {
       broadcastWorkspaceSync: this.broadcastWorkspaceSync,
       allowedOriginsEnv: this.env.ALLOWED_ORIGINS,
       appUrlEnv: this.env.APP_URL,
+      storageMode: 'cloudflare-do-sqlite',
     });
 
     if (apiResponse) return apiResponse;
@@ -248,6 +249,18 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/') || url.pathname === '/ws') {
+      if (!env.MARKIT_DO) {
+        return new Response(
+          JSON.stringify({
+            error:
+              'Database binding MARKIT_DO is missing. Deploy via Workers Builds (npx wrangler deploy) using wrangler.toml.',
+          }),
+          {
+            status: 500,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          }
+        );
+      }
       const id = env.MARKIT_DO.idFromName('markit-campus-main');
       const stub = env.MARKIT_DO.get(id);
       return stub.fetch(request);
