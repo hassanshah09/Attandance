@@ -33,6 +33,7 @@ interface CfDurableObjectStorage {
 interface CfDurableObjectState {
   storage: CfDurableObjectStorage;
   blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T>;
+  waitUntil?(promise: Promise<unknown>): void;
   acceptWebSocket(ws: WebSocket): void;
   getWebSockets(): CfWebSocket[];
 }
@@ -63,7 +64,7 @@ interface WsAttachment {
   dateKey?: string;
 }
 
-const CHUNK_SIZE = 250_000;
+const CHUNK_SIZE = 500_000;
 
 export class MarkItDurableObject {
   private ctx: CfDurableObjectState;
@@ -77,6 +78,9 @@ export class MarkItDurableObject {
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(
         'CREATE TABLE IF NOT EXISTS store_chunks (idx INTEGER PRIMARY KEY, chunk TEXT NOT NULL)'
+      );
+      this.ctx.storage.sql.exec(
+        'CREATE TABLE IF NOT EXISTS store_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)'
       );
 
       const persistence: StorePersistence = {
@@ -100,6 +104,19 @@ export class MarkItDurableObject {
               );
             }
           });
+        },
+        loadSessionsRaw: () => {
+          const rows = this.ctx.storage.sql
+            .exec<{ v: string }>('SELECT v FROM store_kv WHERE k = ?', 'sessions')
+            .toArray();
+          return rows.length ? rows[0].v : null;
+        },
+        saveSessionsRaw: (json: string) => {
+          this.ctx.storage.sql.exec(
+            'INSERT OR REPLACE INTO store_kv (k, v) VALUES (?, ?)',
+            'sessions',
+            json
+          );
         },
       };
 
@@ -133,7 +150,9 @@ export class MarkItDurableObject {
             user: toUserProfile(userRecord),
             workspace: this.store.getWorkspaceForUser(
               userRecord,
-              att.dateKey || session.dateKey
+              att.dateKey || session.dateKey,
+              undefined,
+              { includeYearAnalytics: false }
             ),
           })
         );
@@ -146,65 +165,80 @@ export class MarkItDurableObject {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get('origin');
+    const cors = buildCorsHeaders(origin, this.env.ALLOWED_ORIGINS, this.env.APP_URL, url.origin);
 
-    if (url.pathname === '/ws') {
-      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
-        return new Response('Expected WebSocket upgrade', { status: 426 });
+    try {
+      if (url.pathname === '/ws') {
+        if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+          return new Response('Expected WebSocket upgrade', { status: 426 });
+        }
+        if (
+          origin &&
+          !isAllowedOrigin(origin, this.env.ALLOWED_ORIGINS, this.env.APP_URL, url.origin)
+        ) {
+          return new Response('Origin not allowed', { status: 403 });
+        }
+        const token = url.searchParams.get('token') || '';
+        const dateKeyParam = url.searchParams.get('dateKey') || undefined;
+        const session: PersistedSession | undefined = this.store.getSession(token);
+        if (!session) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+
+        const pair = new WebSocketPair();
+        const client = pair[0];
+        const server = pair[1];
+        const resolvedDate =
+          dateKeyParam && /^\d{4}-\d{2}-\d{2}$/.test(dateKeyParam)
+            ? dateKeyParam
+            : session.dateKey;
+
+        this.ctx.acceptWebSocket(server);
+        server.serializeAttachment({ token, dateKey: resolvedDate } satisfies WsAttachment);
+
+        const userRecord = this.store.getUserById(session.userId);
+        if (userRecord) {
+          server.send(
+            JSON.stringify({
+              type: 'workspace:sync',
+              event: null,
+              pushAlert: null,
+              user: toUserProfile(userRecord),
+              workspace: this.store.getWorkspaceForUser(userRecord, resolvedDate, undefined, {
+                includeYearAnalytics: false,
+              }),
+            })
+          );
+        }
+
+        return new Response(null, { status: 101, webSocket: client } as ResponseInit & {
+          webSocket: WebSocket;
+        });
       }
-      if (origin && !isAllowedOrigin(origin, this.env.ALLOWED_ORIGINS, this.env.APP_URL)) {
-        return new Response('Origin not allowed', { status: 403 });
-      }
-      const token = url.searchParams.get('token') || '';
-      const dateKeyParam = url.searchParams.get('dateKey') || undefined;
-      const session: PersistedSession | undefined = this.store.getSession(token);
-      if (!session) {
-        return new Response('Unauthorized', { status: 401 });
-      }
 
-      const pair = new WebSocketPair();
-      const client = pair[0];
-      const server = pair[1];
-      const resolvedDate =
-        dateKeyParam && /^\d{4}-\d{2}-\d{2}$/.test(dateKeyParam)
-          ? dateKeyParam
-          : session.dateKey;
+      const apiResponse = await handleMarkItApi(request, {
+        store: this.store,
+        broadcastWorkspaceSync: this.broadcastWorkspaceSync,
+        scheduleBackgroundTask: (promise) => this.ctx.waitUntil?.(promise),
+        allowedOriginsEnv: this.env.ALLOWED_ORIGINS,
+        appUrlEnv: this.env.APP_URL,
+        requestOrigin: url.origin,
+        storageMode: 'cloudflare-do-sqlite',
+      });
 
-      this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ token, dateKey: resolvedDate } satisfies WsAttachment);
+      if (apiResponse) return apiResponse;
 
-      const userRecord = this.store.getUserById(session.userId);
-      if (userRecord) {
-        server.send(
-          JSON.stringify({
-            type: 'workspace:sync',
-            event: null,
-            pushAlert: null,
-            user: toUserProfile(userRecord),
-            workspace: this.store.getWorkspaceForUser(userRecord, resolvedDate),
-          })
-        );
-      }
-
-      return new Response(null, { status: 101, webSocket: client } as ResponseInit & {
-        webSocket: WebSocket;
+      return new Response(JSON.stringify({ error: 'Not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Worker database request failed';
+      return new Response(JSON.stringify({ error: msg }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors },
       });
     }
-
-    const apiResponse = await handleMarkItApi(request, {
-      store: this.store,
-      broadcastWorkspaceSync: this.broadcastWorkspaceSync,
-      allowedOriginsEnv: this.env.ALLOWED_ORIGINS,
-      appUrlEnv: this.env.APP_URL,
-      storageMode: 'cloudflare-do-sqlite',
-    });
-
-    if (apiResponse) return apiResponse;
-
-    const cors = buildCorsHeaders(origin, this.env.ALLOWED_ORIGINS, this.env.APP_URL);
-    return new Response(JSON.stringify({ error: 'Not found' }), {
-      status: 404,
-      headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors },
-    });
   }
 
   async webSocketMessage(ws: CfWebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -261,9 +295,17 @@ export default {
           }
         );
       }
-      const id = env.MARKIT_DO.idFromName('markit-campus-main');
-      const stub = env.MARKIT_DO.get(id);
-      return stub.fetch(request);
+      try {
+        const id = env.MARKIT_DO.idFromName('markit-campus-main');
+        const stub = env.MARKIT_DO.get(id);
+        return await stub.fetch(request);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Cloudflare Worker error';
+        return new Response(JSON.stringify({ error: msg }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
     }
     return env.ASSETS.fetch(request);
   },

@@ -6,6 +6,11 @@ import {
   type UserRole,
 } from '../src/types/markit.ts';
 import { MarkItStore, type PersistedSession, type StoredUserRecord } from './store.ts';
+import {
+  generateVapidKeys,
+  sendWebPushNotification,
+  type VapidKeyPair,
+} from './webPush.ts';
 
 export interface PushAlertPayload {
   title: string;
@@ -20,10 +25,63 @@ export interface ApiContext {
     eventSummary?: { kind: string; message: string },
     pushAlert?: PushAlertPayload
   ) => void;
+  scheduleBackgroundTask?: (promise: Promise<unknown>) => void;
   onUserIdRedirects?: (redirectMap: Map<string, string>) => void;
   allowedOriginsEnv?: string;
   appUrlEnv?: string;
+  requestOrigin?: string;
   storageMode?: string;
+}
+
+async function ensureVapidKeys(store: MarkItStore): Promise<VapidKeyPair> {
+  const existing = store.getVapidKeys();
+  if (existing?.publicKey && existing.privateKeyJwk && existing.publicKeyJwk) {
+    return existing;
+  }
+  const created = await generateVapidKeys();
+  store.setVapidKeys(created);
+  return created;
+}
+
+async function deliverWebPushForAlert(
+  store: MarkItStore,
+  pushAlert: PushAlertPayload
+): Promise<{ sent: number; failed: number; total: number }> {
+  const subs = store.getMatchingPushSubscriptions({
+    targetRole: pushAlert.targetRole,
+    targetUserIds: pushAlert.targetUserIds,
+  });
+  if (!subs.length) return { sent: 0, failed: 0, total: 0 };
+  const vapidKeys = await ensureVapidKeys(store);
+  const expiredEndpoints: string[] = [];
+  let sent = 0;
+  let failed = 0;
+
+  await Promise.allSettled(
+    subs.map(async (sub) => {
+      const res = await sendWebPushNotification(
+        { endpoint: sub.endpoint, keys: sub.keys },
+        {
+          title: pushAlert.title,
+          body: pushAlert.body,
+          tag: `markit-push-${Date.now()}`,
+          url: '/',
+        },
+        vapidKeys
+      );
+      if (res.ok) {
+        sent++;
+      } else {
+        failed++;
+        if (res.gone) expiredEndpoints.push(sub.endpoint);
+      }
+    })
+  );
+
+  if (expiredEndpoints.length > 0) {
+    store.removeExpiredPushEndpoints(expiredEndpoints);
+  }
+  return { sent, failed, total: subs.length };
 }
 
 export function toUserProfile(u: StoredUserRecord): UserProfile {
@@ -78,7 +136,8 @@ export function doesPushMatchUser(
 export function isAllowedOrigin(
   origin: string | null | undefined,
   allowedOriginsEnv = '',
-  appUrlEnv = ''
+  appUrlEnv = '',
+  requestOrigin = ''
 ): boolean {
   if (!origin) return false;
   try {
@@ -89,7 +148,11 @@ export function isAllowedOrigin(
       .filter(Boolean);
     const appUrl = appUrlEnv.trim().replace(/\/+$/, '');
     const normalized = `${parsed.protocol}//${parsed.host}`;
-    if (extraOrigins.includes(normalized) || (appUrl && appUrl === normalized)) {
+    if (
+      (requestOrigin && normalized === requestOrigin) ||
+      extraOrigins.includes(normalized) ||
+      (appUrl && appUrl === normalized)
+    ) {
       return true;
     }
     if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
@@ -114,9 +177,10 @@ export function isAllowedOrigin(
 export function buildCorsHeaders(
   origin: string | null | undefined,
   allowedOriginsEnv = '',
-  appUrlEnv = ''
+  appUrlEnv = '',
+  requestOrigin = ''
 ): Record<string, string> {
-  if (origin && isAllowedOrigin(origin, allowedOriginsEnv, appUrlEnv)) {
+  if (origin && isAllowedOrigin(origin, allowedOriginsEnv, appUrlEnv, requestOrigin)) {
     return {
       'Access-Control-Allow-Origin': origin,
       Vary: 'Origin',
@@ -192,20 +256,31 @@ function requireRole(
 export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
   const {
     store,
-    broadcastWorkspaceSync,
     onUserIdRedirects,
     allowedOriginsEnv,
     appUrlEnv,
     storageMode = 'node-json',
   } = ctx;
+  const broadcastWorkspaceSync = (
+    eventSummary?: { kind: string; message: string },
+    pushAlert?: PushAlertPayload
+  ) => {
+    ctx.broadcastWorkspaceSync(eventSummary, pushAlert);
+    if (pushAlert) {
+      const task = deliverWebPushForAlert(store, pushAlert).catch(() => undefined);
+      if (ctx.scheduleBackgroundTask) {
+        ctx.scheduleBackgroundTask(task);
+      }
+    }
+  };
   const origin = req.headers.get('origin');
-  const cors = buildCorsHeaders(origin, allowedOriginsEnv, appUrlEnv);
+  const url = new URL(req.url);
+  const cors = buildCorsHeaders(origin, allowedOriginsEnv, appUrlEnv, ctx.requestOrigin || url.origin);
 
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: cors });
   }
 
-  const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method.toUpperCase();
 
@@ -241,7 +316,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!password || typeof password !== 'string' || password.trim().length < 6) {
       return jsonResponse({ error: 'Admin password must be at least 6 characters.' }, 400, cors);
     }
-    const admin = store.setupInitialAdmin(password.trim(), adminId || 'admin', name);
+    const admin = store.setupInitialAdmin(password.trim(), adminId || 'admin', name, {
+      deferSave: true,
+    });
     const token = crypto.randomBytes(32).toString('hex');
     store.saveSession({
       token,
@@ -255,7 +332,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         token,
         user: toUserProfile(admin),
-        workspace: store.getWorkspaceForUser(admin),
+        workspace: store.getWorkspaceForUser(admin, undefined, undefined, {
+          includeYearAnalytics: false,
+        }),
       },
       200,
       cors
@@ -273,7 +352,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!userId || !password || typeof userId !== 'string' || typeof password !== 'string') {
       return jsonResponse({ error: 'User ID and password are required.' }, 400, cors);
     }
-    const user = store.authenticateUser(userId, password);
+    const user = store.authenticateUser(userId, password, { deferSave: true });
     if (!user) {
       const normalized = userId.trim().toLowerCase();
       if ((normalized === 'admin' || normalized === 'principal') && store.isAdminSetupRequired()) {
@@ -307,7 +386,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         token,
         user: toUserProfile(user),
-        workspace: store.getWorkspaceForUser(user, resolvedDate),
+        workspace: store.getWorkspaceForUser(user, resolvedDate, undefined, {
+          includeYearAnalytics: false,
+        }),
       },
       200,
       cors
@@ -343,7 +424,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(
       {
         user: toUserProfile(auth.userRecord),
-        workspace: store.getWorkspaceForUser(auth.userRecord, resolvedDate, resolvedYear),
+        workspace: store.getWorkspaceForUser(auth.userRecord, resolvedDate, resolvedYear, {
+          includeYearAnalytics: false,
+        }),
       },
       200,
       cors
@@ -1135,6 +1218,64 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'deviceId and userId are required.' }, 400, cors);
     }
     return jsonResponse(store.getDeviceNotifications(deviceId, userId), 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/push/vapid-key') {
+    const keys = await ensureVapidKeys(store);
+    return jsonResponse({ publicKey: keys.publicKey }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/push/subscribe') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const body = await readJsonBody<{
+      deviceId?: string;
+      subscription?: {
+        endpoint?: string;
+        keys?: { p256dh?: string; auth?: string };
+      };
+    }>(req);
+    const endpoint = body.subscription?.endpoint;
+    const p256dh = body.subscription?.keys?.p256dh;
+    const authKey = body.subscription?.keys?.auth;
+    if (
+      !endpoint ||
+      typeof endpoint !== 'string' ||
+      !/^https:\/\//i.test(endpoint.trim()) ||
+      !p256dh ||
+      typeof p256dh !== 'string' ||
+      !authKey ||
+      typeof authKey !== 'string'
+    ) {
+      return jsonResponse({ error: 'Valid HTTPS push subscription is required.' }, 400, cors);
+    }
+    store.savePushSubscription({
+      endpoint,
+      keys: { p256dh, auth: authKey },
+      userId: auth.userRecord.id,
+      deviceId: typeof body.deviceId === 'string' ? body.deviceId : auth.session.deviceId || 'web',
+    });
+    return jsonResponse({ ok: true, userId: auth.userRecord.id }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/push/unsubscribe') {
+    const body = await readJsonBody<{ endpoint?: string; deviceId?: string }>(req);
+    store.removePushSubscription({
+      endpoint: typeof body.endpoint === 'string' ? body.endpoint : undefined,
+      deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
+    });
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/push/test') {
+    const auth = authenticateRequest(req, store, cors);
+    if (auth instanceof Response) return auth;
+    const result = await deliverWebPushForAlert(store, {
+      title: 'MarkIt Push Active',
+      body: `Web Push alerts are enabled for ${auth.userRecord.name} (${auth.userRecord.id}).`,
+      targetUserIds: [auth.userRecord.id],
+    });
+    return jsonResponse({ ok: true, ...result }, 200, cors);
   }
 
   return null;

@@ -104,6 +104,7 @@ export interface PortalState {
   lockedModuleModal: LockedModuleItem | null;
   mobileDrawerOpen: boolean;
   notifPanelOpen: boolean;
+  pushEnabled: boolean;
   forgotModalOpen: boolean;
   forgotStatusText: string | null;
   apiBaseUrl: string;
@@ -495,7 +496,7 @@ export function renderLoginScreen(state: PortalState): string {
       ${
         state.backendUnreachable
           ? `<div class="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
-              <span><strong>Backend server needed:</strong> Static Netlify hosting is active. Connect your Node backend URL (Render / Cloud Run) or set <code>VITE_API_BASE_URL</code> in Netlify.</span>
+              <span><strong>Backend server needed:</strong> API did not respond with JSON. Make sure Cloudflare Workers (with <code>MARKIT_DO</code>) is deployed, or connect your backend URL via Server.</span>
               <button type="button" data-action="open-server-modal" class="px-3 py-1 rounded-lg bg-[#0a2463] text-white font-semibold cursor-pointer">Connect Server</button>
             </div>`
           : ''
@@ -698,20 +699,34 @@ function renderNotificationDrawer(state: PortalState): string {
     <div class="fixed inset-0 z-50 flex justify-end">
       <div data-action="close-notif-panel" class="fixed inset-0 bg-slate-950/55 backdrop-blur-xs"></div>
       <div class="relative z-10 w-full max-w-md h-full bg-white dark:bg-[#0f172a] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col animate-enter">
-        <div class="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-          <div>
-            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Notifications (${unread.length} unread)</h3>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400">Signed in as: <span class="font-mono font-semibold">${esc(state.currentUser.id)}</span></p>
+        <div class="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Notifications (${unread.length} unread)</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Signed in as: <span class="font-mono font-semibold">${esc(state.currentUser.id)}</span></p>
+            </div>
+            <div class="flex items-center gap-2">
+              ${
+                unread.length > 0
+                  ? `<button type="button" data-action="mark-all-read" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer">Mark All Read</button>`
+                  : ''
+              }
+              <button type="button" data-action="close-notif-panel" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer">
+                ${icon('close', 'w-4 h-4')}
+              </button>
+            </div>
           </div>
-          <div class="flex items-center gap-2">
-            ${
-              unread.length > 0
-                ? `<button type="button" data-action="mark-all-read" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold cursor-pointer">Mark All Read</button>`
-                : ''
-            }
-            <button type="button" data-action="close-notif-panel" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer">
-              ${icon('close', 'w-4 h-4')}
-            </button>
+          <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+            <span class="font-medium ${state.pushEnabled ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-300'}">
+              ${state.pushEnabled ? 'Web Push Enabled on this device' : 'Enable Web Push for background alerts'}
+            </span>
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${
+                state.pushEnabled
+                  ? `<button type="button" data-action="test-push" class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer">Test Push</button>`
+                  : `<button type="button" data-action="enable-push" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold whitespace-nowrap cursor-pointer">Enable Push</button>`
+              }
+            </div>
           </div>
         </div>
         <div class="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -1037,11 +1052,15 @@ export function renderAppShell(state: PortalState): string {
             <button
               type="button"
               data-action="enable-push"
-              title="Turn on Phone/Browser Alerts"
-              class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              title="Turn on Web Push Notifications"
+              class="h-10 px-3 rounded-xl border ${
+                state.pushEnabled
+                  ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+              } text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span class="text-amber-600 dark:text-amber-400">${icon('bell-ring', 'w-4 h-4')}</span>
-              <span class="hidden md:inline">Enable Alerts</span>
+              <span class="${state.pushEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}">${icon('bell-ring', 'w-4 h-4')}</span>
+              <span class="hidden md:inline">${state.pushEnabled ? 'Push On' : 'Enable Alerts'}</span>
             </button>
             <button
               type="button"

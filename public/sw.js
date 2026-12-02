@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'markit-shell-v2';
+const SHELL_CACHE = 'markit-shell-v3';
 const DB_NAME = 'markit-sw-db';
 const STORE_NAME = 'device_state';
 
@@ -164,14 +164,45 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    (async () => {
+      let data = { title: 'MarkIt Alert', body: 'New school attendance update.', tag: undefined, url: '/' };
+      if (event.data) {
+        try {
+          const parsed = event.data.json();
+          data = {
+            title: parsed.title || data.title,
+            body: parsed.body || data.body,
+            tag: parsed.tag || undefined,
+            url: parsed.url || '/',
+          };
+        } catch {
+          const txt = event.data.text();
+          if (txt) data.body = txt;
+        }
+      }
+      await self.registration.showNotification(data.title, {
+        body: data.body,
+        tag: data.tag || `markit-push-${Date.now()}`,
+        icon: '/assets/markit-logo.jpg',
+        badge: '/assets/markit-logo.jpg',
+        vibrate: [150, 80, 150],
+        data: { url: data.url },
+      });
+    })()
+  );
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       if (clientList.length > 0) {
         return clientList[0].focus();
       }
-      return self.clients.openWindow('/');
+      return self.clients.openWindow(targetUrl);
     })
   );
 });

@@ -27,6 +27,18 @@ import {
   type WatchlistStudent,
   type YearAnalyticsPayload,
 } from '../src/types/markit.ts';
+import type { VapidKeyPair } from './webPush.ts';
+
+export interface PushSubscriptionRecord {
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  userId: string;
+  deviceId: string;
+  updatedAt: number;
+}
 
 export interface StoredUserRecord {
   id: string;
@@ -86,6 +98,8 @@ export interface StoreState {
   passwordResetRequests: PasswordResetRequest[];
   sessions: Record<string, PersistedSession>;
   deviceBindings: Record<string, DeviceBinding>;
+  pushSubscriptions?: PushSubscriptionRecord[];
+  vapidKeys?: VapidKeyPair;
   annualLeaveLimit: number;
   broadcastSentAt: string | null;
   migratedAcademy123?: boolean;
@@ -94,6 +108,8 @@ export interface StoreState {
 export interface StorePersistence {
   loadRaw(): string | null;
   saveRaw(json: string): void;
+  loadSessionsRaw?(): string | null;
+  saveSessionsRaw?(json: string): void;
 }
 
 export interface MarkItStoreOptions {
@@ -244,6 +260,22 @@ function initialsOf(name: string): string {
   return out || 'MK';
 }
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function formatShortDateLabel(dateKey: string): string {
+  const mIdx = Math.max(0, Math.min(11, parseInt(dateKey.slice(5, 7), 10) - 1));
+  const dayNum = parseInt(dateKey.slice(8, 10), 10) || 1;
+  return `${SHORT_MONTHS[mIdx]} ${dayNum}`;
+}
+
+function formatShortWeekday(dateKey: string): string {
+  const y = parseInt(dateKey.slice(0, 4), 10) || 2026;
+  const m = parseInt(dateKey.slice(5, 7), 10) || 1;
+  const d = parseInt(dateKey.slice(8, 10), 10) || 1;
+  return SHORT_WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+
 export function formatNowTime(): string {
   return new Date().toLocaleTimeString('en-US', {
     hour: '2-digit',
@@ -254,17 +286,18 @@ export function formatNowTime(): string {
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.pbkdf2Sync(password, salt, 10000, 32, 'sha256').toString('hex');
-  return `v2:${salt}:${derived}`;
+  const derived = crypto.pbkdf2Sync(password, salt, 2000, 32, 'sha256').toString('hex');
+  return `v3:${salt}:${derived}`;
 }
 
 export function verifyPassword(password: string, storedHash: string | null): boolean {
   if (!storedHash || !password) return false;
-  if (storedHash.startsWith('v2:')) {
+  if (storedHash.startsWith('v3:') || storedHash.startsWith('v2:')) {
     const parts = storedHash.split(':');
     if (parts.length !== 3) return false;
-    const [, salt, originalHex] = parts;
-    const derived = crypto.pbkdf2Sync(password, salt, 10000, 32, 'sha256');
+    const [version, salt, originalHex] = parts;
+    const iterations = version === 'v3' ? 2000 : 10000;
+    const derived = crypto.pbkdf2Sync(password, salt, iterations, 32, 'sha256');
     const original = Buffer.from(originalHex, 'hex');
     if (derived.length !== original.length) return false;
     return crypto.timingSafeEqual(derived, original);
@@ -334,25 +367,26 @@ function makeInitialUsers(): StoredUserRecord[] {
     });
   }
 
-  for (let i = 1; i <= 1300; i++) {
-    const entry = getGradeEntryForStudentNumber(i);
-    const id = `Std${String(i).padStart(4, '0')}`;
-    const offset = ((i - entry.rangeStart) % 100) + 1;
-    const isInitialActive = offset <= 12;
-    const fullName = formalStudentNameForNumber(i);
-    users.push({
-      id,
-      role: 'student',
-      name: fullName,
-      className: entry.name,
-      sectionCode: `${entry.code}-A`,
-      guardianName: `${PAKISTANI_STUDENT_LAST[(i + 3) % PAKISTANI_STUDENT_LAST.length]} Family`,
-      guardianContact: `+92 300 ${String(5500000 + i)}`,
-      passwordHash: getDefaultPrehash(),
-      visiblePassword: DEFAULT_RELATIVE_PASSWORD,
-      isActive: isInitialActive,
-      previousIds: [],
-    });
+  for (const entry of GRADE_CATALOG) {
+    // Seed 15 students per grade (12 initial active + 3 reserve); remaining Std0001..Std1300 materialize lazily on login/lookup
+    for (let offset = 1; offset <= 15; offset++) {
+      const i = entry.rangeStart + offset - 1;
+      const id = `Std${String(i).padStart(4, '0')}`;
+      const isInitialActive = offset <= 12;
+      const fullName = formalStudentNameForNumber(i);
+      users.push({
+        id,
+        role: 'student',
+        name: fullName,
+        className: entry.name,
+        sectionCode: `${entry.code}-A`,
+        guardianName: `${PAKISTANI_STUDENT_LAST[(i + 3) % PAKISTANI_STUDENT_LAST.length]} Family`,
+        guardianContact: `+92 300 ${String(5500000 + i)}`,
+        passwordHash: getDefaultPrehash(),
+        visiblePassword: DEFAULT_RELATIVE_PASSWORD,
+        isActive: isInitialActive,
+      });
+    }
   }
 
   return users;
@@ -546,26 +580,29 @@ function buildSeededHistoricalAttendance(baseClasses: ClassSection[], todayKey: 
   const year = todayDt.getFullYear();
   const currentMonthIdx = todayDt.getMonth(); // 0..11
 
-  // Seed 1 representative past school day per month in current year so yearly graphs work immediately while keeping cold-start fast
+  // Seed up to 3 representative past school days in current year so yearly graphs work immediately while keeping Cloudflare cold-start <5ms
   const sampleDates: string[] = [];
-  for (let m = 0; m <= currentMonthIdx; m++) {
+  const candidateMonths =
+    currentMonthIdx >= 2
+      ? [0, Math.floor(currentMonthIdx / 2), currentMonthIdx]
+      : [currentMonthIdx];
+  for (const m of candidateMonths) {
     const dt = new Date(year, m, 15, 12, 0, 0);
     if (dt.getDay() === 0) dt.setDate(16);
     if (dt < todayDt) {
       const yStr = dt.getFullYear();
       const mStr = String(dt.getMonth() + 1).padStart(2, '0');
       const dStr = String(dt.getDate()).padStart(2, '0');
-      sampleDates.push(`${yStr}-${mStr}-${dStr}`);
+      const k = `${yStr}-${mStr}-${dStr}`;
+      if (!sampleDates.includes(k)) sampleDates.push(k);
     }
   }
-  if (sampleDates.length < 3) {
-    for (let offset = 1; offset <= 4; offset++) {
-      const dt = new Date(todayDt.getTime());
-      dt.setDate(dt.getDate() - offset);
-      if (dt.getDay() === 0) continue;
-      const dKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-      if (!sampleDates.includes(dKey)) sampleDates.push(dKey);
-    }
+  for (let offset = 1; offset <= 4 && sampleDates.length < 3; offset++) {
+    const dt = new Date(todayDt.getTime());
+    dt.setDate(dt.getDate() - offset);
+    if (dt.getDay() === 0) continue;
+    const dKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    if (!sampleDates.includes(dKey)) sampleDates.push(dKey);
   }
 
   sampleDates.forEach((dKey, dayIdx) => {
@@ -611,6 +648,7 @@ function createDefaultStore(): StoreState {
     passwordResetRequests: [],
     sessions: {},
     deviceBindings: {},
+    pushSubscriptions: [],
     annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
     broadcastSentAt: null,
     migratedAcademy123: true,
@@ -636,11 +674,10 @@ export class MarkItStore {
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as Partial<StoreState>;
-        const fallback = createDefaultStore();
         const todayKey = getTodayDateKey();
 
         const loadedUsers =
-          Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : fallback.users;
+          Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : makeInitialUsers();
         let upgraded = false;
 
         // Ensure all 13 faculty profiles exist and upgrade generic names to formal Pakistani names
@@ -760,6 +797,8 @@ export class MarkItStore {
             parsed.deviceBindings && typeof parsed.deviceBindings === 'object'
               ? parsed.deviceBindings
               : {},
+          pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
+          vapidKeys: parsed.vapidKeys,
           annualLeaveLimit:
             typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
               ? parsed.annualLeaveLimit
@@ -795,9 +834,52 @@ export class MarkItStore {
       this.state = createDefaultStore();
       this.save();
     }
+
+    if (this.persistence?.loadSessionsRaw) {
+      try {
+        const sRaw = this.persistence.loadSessionsRaw();
+        if (sRaw) {
+          const parsedSess = JSON.parse(sRaw) as {
+            sessions?: Record<string, PersistedSession>;
+            deviceBindings?: Record<string, DeviceBinding>;
+          };
+          if (parsedSess.sessions && typeof parsedSess.sessions === 'object') {
+            this.state.sessions = parsedSess.sessions;
+          }
+          if (parsedSess.deviceBindings && typeof parsedSess.deviceBindings === 'object') {
+            this.state.deviceBindings = parsedSess.deviceBindings;
+          }
+        }
+      } catch {
+        // ignore invalid session cache
+      }
+    }
+  }
+
+  private saveSessionsOnly() {
+    if (this.persistence?.saveSessionsRaw) {
+      this.persistence.saveSessionsRaw(
+        JSON.stringify({
+          sessions: this.state.sessions,
+          deviceBindings: this.state.deviceBindings,
+        })
+      );
+      return;
+    }
+    this.save();
   }
 
   private save() {
+    if (this.persistence?.saveSessionsRaw) {
+      const mainCopy: StoreState = {
+        ...this.state,
+        sessions: {},
+        deviceBindings: {},
+      };
+      this.persistence.saveRaw(JSON.stringify(mainCopy));
+      this.saveSessionsOnly();
+      return;
+    }
     this.persistence?.saveRaw(JSON.stringify(this.state));
   }
 
@@ -807,7 +889,12 @@ export class MarkItStore {
     return !this.state.adminSetupDone || !adminUser?.passwordHash;
   }
 
-  public setupInitialAdmin(password: string, adminId = 'admin', name = 'Tariq Mahmood'): StoredUserRecord {
+  public setupInitialAdmin(
+    password: string,
+    adminId = 'admin',
+    name = 'Tariq Mahmood',
+    options?: { deferSave?: boolean }
+  ): StoredUserRecord {
     const trimmedId = adminId.trim() || 'admin';
     let admin = this.state.users.find((u) => u.role === 'admin');
     const hashed = hashPassword(password);
@@ -838,11 +925,42 @@ export class MarkItStore {
       admin.previousIds = unifiedAliases;
     }
     this.state.adminSetupDone = true;
-    this.save();
+    if (this.persistence?.saveSessionsRaw || !options?.deferSave) {
+      this.save();
+    }
     return admin;
   }
 
-  public authenticateUser(idInput: string, passwordInput: string): StoredUserRecord | null {
+  private ensureCatalogStudentIfMissing(idInput: string): { user: StoredUserRecord; created: boolean } | undefined {
+    const match = /^std(\d{1,4})$/i.exec(idInput.trim());
+    if (!match) return undefined;
+    const num = parseInt(match[1], 10);
+    if (num < 1 || num > 1300) return undefined;
+    const canonicalId = `Std${String(num).padStart(4, '0')}`;
+    const existing = this.state.users.find((u) => u.id.toLowerCase() === canonicalId.toLowerCase());
+    if (existing) return { user: existing, created: false };
+    const entry = getGradeEntryForStudentNumber(num);
+    const created: StoredUserRecord = {
+      id: canonicalId,
+      role: 'student',
+      name: formalStudentNameForNumber(num),
+      className: entry.name,
+      sectionCode: `${entry.code}-A`,
+      guardianName: `${PAKISTANI_STUDENT_LAST[(num + 3) % PAKISTANI_STUDENT_LAST.length]} Family`,
+      guardianContact: `+92 300 ${String(5500000 + num)}`,
+      passwordHash: getDefaultPrehash(),
+      visiblePassword: DEFAULT_RELATIVE_PASSWORD,
+      isActive: false,
+    };
+    this.state.users.push(created);
+    return { user: created, created: true };
+  }
+
+  public authenticateUser(
+    idInput: string,
+    passwordInput: string,
+    options?: { deferSave?: boolean }
+  ): StoredUserRecord | null {
     const normalized = idInput.trim();
     if (!normalized || !passwordInput) return null;
 
@@ -858,18 +976,27 @@ export class MarkItStore {
       return null;
     }
 
-    const user =
+    let user =
       this.state.users.find(
         (u) =>
           u.id.toLowerCase() === lower ||
           (u.previousIds && u.previousIds.some((p) => p.toLowerCase() === lower))
       ) || (isUnifiedAdminAlias ? this.state.users.find((u) => u.role === 'admin') : undefined);
 
+    let lazyCreated = false;
+    if (!user) {
+      const lazy = this.ensureCatalogStudentIfMissing(normalized);
+      if (lazy) {
+        user = lazy.user;
+        lazyCreated = lazy.created;
+      }
+    }
+
     if (!user) return null;
     if (!verifyPassword(passwordInput, user.passwordHash)) return null;
 
-    let changed = false;
-    if (user.passwordHash && !user.passwordHash.startsWith('v2:')) {
+    let changed = lazyCreated;
+    if (user.passwordHash && !user.passwordHash.startsWith('v3:')) {
       user.passwordHash = hashPassword(passwordInput);
       changed = true;
     }
@@ -882,7 +1009,7 @@ export class MarkItStore {
       }
       changed = true;
     }
-    if (changed) {
+    if (changed && (this.persistence?.saveSessionsRaw || !options?.deferSave)) {
       this.save();
     }
     return user;
@@ -934,6 +1061,8 @@ export class MarkItStore {
         parsed.deviceBindings && typeof parsed.deviceBindings === 'object'
           ? parsed.deviceBindings
           : {},
+      pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
+      vapidKeys: parsed.vapidKeys,
       annualLeaveLimit:
         typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
           ? parsed.annualLeaveLimit
@@ -983,12 +1112,27 @@ export class MarkItStore {
   }
 
   public saveSession(session: PersistedSession) {
+    const keys = Object.keys(this.state.sessions);
+    if (keys.length > 200) {
+      const sorted = keys
+        .map((k) => [k, this.state.sessions[k].createdAt] as const)
+        .sort((a, b) => a[1] - b[1]);
+      for (let i = 0; i < sorted.length - 150; i++) {
+        delete this.state.sessions[sorted[i][0]];
+      }
+    }
     this.state.sessions[session.token] = session;
     if (session.deviceId) {
-      this.registerDeviceUser(session.deviceId, session.userId);
-      return;
+      const cleanDevice = session.deviceId.trim().slice(0, 128);
+      if (cleanDevice) {
+        this.state.deviceBindings[cleanDevice] = {
+          deviceId: cleanDevice,
+          userId: session.userId,
+          updatedAt: Date.now(),
+        };
+      }
     }
-    this.save();
+    this.saveSessionsOnly();
   }
 
   public getSession(token: string): PersistedSession | undefined {
@@ -996,16 +1140,17 @@ export class MarkItStore {
   }
 
   public updateSessionDate(token: string, dateKey: string) {
-    if (this.state.sessions[token]) {
-      this.state.sessions[token].dateKey = dateKey;
-      this.save();
+    const existing = this.state.sessions[token];
+    if (existing && existing.dateKey !== dateKey) {
+      existing.dateKey = dateKey;
+      this.saveSessionsOnly();
     }
   }
 
   public deleteSession(token: string) {
     if (this.state.sessions[token]) {
       delete this.state.sessions[token];
-      this.save();
+      this.saveSessionsOnly();
     }
   }
 
@@ -1025,18 +1170,29 @@ export class MarkItStore {
         changed = true;
       }
     });
+    (this.state.pushSubscriptions || []).forEach((sub) => {
+      const nextId = redirectMap.get(sub.userId.toLowerCase());
+      if (nextId) {
+        sub.userId = nextId;
+        changed = true;
+      }
+    });
     if (changed) this.save();
   }
 
   public registerDeviceUser(deviceId: string, userId: string) {
     const cleanDevice = deviceId.trim().slice(0, 128);
     if (!cleanDevice || !userId) return;
+    const existing = this.state.deviceBindings[cleanDevice];
+    if (existing && existing.userId.toLowerCase() === userId.toLowerCase()) {
+      return;
+    }
     this.state.deviceBindings[cleanDevice] = {
       deviceId: cleanDevice,
       userId,
       updatedAt: Date.now(),
     };
-    this.save();
+    this.saveSessionsOnly();
   }
 
   public clearDeviceBinding(deviceId: string) {
@@ -1044,7 +1200,7 @@ export class MarkItStore {
     if (!cleanDevice) return;
     if (this.state.deviceBindings[cleanDevice]) {
       delete this.state.deviceBindings[cleanDevice];
-      this.save();
+      this.saveSessionsOnly();
     }
   }
 
@@ -1081,6 +1237,84 @@ export class MarkItStore {
     };
   }
 
+  public getVapidKeys(): VapidKeyPair | undefined {
+    return this.state.vapidKeys;
+  }
+
+  public setVapidKeys(keys: VapidKeyPair) {
+    this.state.vapidKeys = keys;
+    this.save();
+  }
+
+  public savePushSubscription(input: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    userId: string;
+    deviceId: string;
+  }): PushSubscriptionRecord {
+    const cleanEndpoint = input.endpoint.trim();
+    const cleanDevice = input.deviceId.trim().slice(0, 128);
+    const list = this.state.pushSubscriptions || [];
+    // Ensure a browser/device only holds one active subscription owned by the latest logged-in user
+    const filtered = list.filter(
+      (s) => s.endpoint !== cleanEndpoint && (!cleanDevice || s.deviceId !== cleanDevice)
+    );
+    const record: PushSubscriptionRecord = {
+      endpoint: cleanEndpoint,
+      keys: { p256dh: input.keys.p256dh, auth: input.keys.auth },
+      userId: input.userId,
+      deviceId: cleanDevice,
+      updatedAt: Date.now(),
+    };
+    this.state.pushSubscriptions = [...filtered, record];
+    this.save();
+    return record;
+  }
+
+  public removePushSubscription(params: { endpoint?: string; deviceId?: string }) {
+    const list = this.state.pushSubscriptions || [];
+    if (!list.length) return;
+    const cleanEndpoint = params.endpoint?.trim();
+    const cleanDevice = params.deviceId?.trim();
+    const next = list.filter((s) => {
+      if (cleanEndpoint && s.endpoint === cleanEndpoint) return false;
+      if (cleanDevice && s.deviceId === cleanDevice) return false;
+      return true;
+    });
+    if (next.length !== list.length) {
+      this.state.pushSubscriptions = next;
+      this.save();
+    }
+  }
+
+  public removeExpiredPushEndpoints(endpoints: string[]) {
+    if (!endpoints.length) return;
+    const goneSet = new Set(endpoints);
+    const list = this.state.pushSubscriptions || [];
+    const next = list.filter((s) => !goneSet.has(s.endpoint));
+    if (next.length !== list.length) {
+      this.state.pushSubscriptions = next;
+      this.save();
+    }
+  }
+
+  public getMatchingPushSubscriptions(target?: {
+    targetRole?: UserRole;
+    targetUserIds?: string[];
+  }): PushSubscriptionRecord[] {
+    const list = this.state.pushSubscriptions || [];
+    if (!list.length) return [];
+    if (!target) return list;
+    const targetIdsLower = new Set((target.targetUserIds || []).map((id) => id.toLowerCase()));
+    return list.filter((sub) => {
+      const user = this.getUserById(sub.userId);
+      if (!user) return false;
+      if (target.targetRole && user.role === target.targetRole) return true;
+      if (targetIdsLower.has(user.id.toLowerCase())) return true;
+      return false;
+    });
+  }
+
   private sanitizeDateKey(dateKey?: string): string {
     if (dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return dateKey;
     return getTodayDateKey();
@@ -1104,37 +1338,50 @@ export class MarkItStore {
     const dates = Object.keys(this.state.attendanceByDate).sort().slice(-7);
     return dates.map((dKey) => {
       const dayClasses = this.state.attendanceByDate[dKey] || [];
-      const marked = dayClasses.filter((c) => c.status === 'marked');
-      const totalStu = marked.reduce((acc, c) => acc + c.students.length, 0);
-      const presentStu = marked.reduce(
-        (acc, c) => acc + c.students.filter((s) => s.status === 'P').length,
-        0
-      );
-      const dt = new Date(`${dKey}T12:00:00`);
-      const day = dt.toLocaleDateString('en-US', { weekday: 'short' });
+      let markedClasses = 0;
+      let totalStu = 0;
+      let presentStu = 0;
+      for (const c of dayClasses) {
+        if (c.status === 'marked') {
+          markedClasses++;
+          totalStu += c.students.length;
+          for (const s of c.students) {
+            if (s.status === 'P') presentStu++;
+          }
+        }
+      }
       return {
         dateKey: dKey,
-        day,
+        day: formatShortWeekday(dKey),
         rate: totalStu > 0 ? Number(((presentStu / totalStu) * 100).toFixed(1)) : 0,
-        markedClasses: marked.length,
+        markedClasses,
         totalClasses: dayClasses.length,
       };
     });
   }
 
-  private computeEnrichedSubjectClasses(filterFn?: (sc: StoredSubjectClass) => boolean): SubjectClass[] {
+  private buildUserIndexMaps() {
+    const byIdLower = new Map<string, StoredUserRecord>();
     const activeCountByGrade = new Map<string, number>();
-    for (const g of GRADE_CATALOG) {
-      const cnt = this.state.users.filter(
-        (u) => u.role === 'student' && u.className === g.name && u.isActive !== false
-      ).length;
-      activeCountByGrade.set(g.name, cnt);
+    for (const u of this.state.users) {
+      byIdLower.set(u.id.toLowerCase(), u);
+      if (u.role === 'student' && u.isActive !== false) {
+        activeCountByGrade.set(u.className, (activeCountByGrade.get(u.className) || 0) + 1);
+      }
     }
+    return { byIdLower, activeCountByGrade };
+  }
+
+  private computeEnrichedSubjectClasses(
+    filterFn?: (sc: StoredSubjectClass) => boolean,
+    indexMaps?: { byIdLower: Map<string, StoredUserRecord>; activeCountByGrade: Map<string, number> }
+  ): SubjectClass[] {
+    const { byIdLower, activeCountByGrade } = indexMaps || this.buildUserIndexMaps();
 
     return this.state.subjectClasses
       .filter((sc) => (filterFn ? filterFn(sc) : true))
       .map((sc) => {
-        const teacher = this.getUserById(sc.teacherId);
+        const teacher = byIdLower.get(sc.teacherId.toLowerCase());
         const teacherName = teacher?.name || sc.teacherId;
         return {
           id: sc.id,
@@ -1154,21 +1401,21 @@ export class MarkItStore {
       });
   }
 
-  private computeClassIncharges(): ClassInchargeAssignment[] {
+  private computeClassIncharges(
+    indexMaps?: { byIdLower: Map<string, StoredUserRecord>; activeCountByGrade: Map<string, number> }
+  ): ClassInchargeAssignment[] {
+    const { byIdLower, activeCountByGrade } = indexMaps || this.buildUserIndexMaps();
     return GRADE_CATALOG.map((g, idx) => {
       const cls = this.state.classes.find((c) => c.code === g.code || c.gradeLabel === g.name);
-      const teacher = cls ? this.getUserById(cls.teacherId) : undefined;
+      const teacher = cls ? byIdLower.get(cls.teacherId.toLowerCase()) : undefined;
       const teacherName = teacher?.name || cls?.teacherName || 'Unassigned';
-      const totalStudents = this.state.users.filter(
-        (u) => u.role === 'student' && u.className === g.name && u.isActive !== false
-      ).length;
       return {
         gradeCode: g.code,
         gradeName: g.name,
         teacherId: teacher?.id || cls?.teacherId || PAKISTANI_FACULTY_PROFILES[idx % PAKISTANI_FACULTY_PROFILES.length].id,
         teacherName,
         teacherInitials: initialsOf(teacherName),
-        totalStudents,
+        totalStudents: activeCountByGrade.get(g.name) ?? 0,
       };
     });
   }
@@ -1277,13 +1524,13 @@ export class MarkItStore {
       else if (effectiveStatus === 'A') monthBuckets[mIdx].absent++;
       else monthBuckets[mIdx].leave++;
 
-      const dt = new Date(`${dKey}T12:00:00`);
+      const dateLabel = formatShortDateLabel(dKey);
       recentDays.push({
         id: `${dKey}-${cls.id}`,
         dateKey: dKey,
-        dayNumber: String(dt.getDate()).padStart(2, '0'),
+        dayNumber: dKey.slice(8, 10),
         subject: 'Daily Attendance',
-        dateLabel: dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        dateLabel,
         teacher: `${cls.teacherName} (Class Teacher)`,
         period: cls.period,
         status:
@@ -1339,23 +1586,192 @@ export class MarkItStore {
   public getYearAnalytics(yearInput?: number): YearAnalyticsPayload {
     const currentYear = new Date().getFullYear();
     const yearsSet = new Set<number>([currentYear]);
-    Object.keys(this.state.attendanceByDate).forEach((dKey) => {
+    for (const dKey of Object.keys(this.state.attendanceByDate)) {
       const y = parseInt(dKey.slice(0, 4), 10);
       if (!Number.isNaN(y)) yearsSet.add(y);
-    });
+    }
     const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
     const year = yearInput && yearsSet.has(yearInput) ? yearInput : currentYear;
+    const yearPrefix = `${year}-`;
+    const yearStr = String(year);
+    const annualLeaveLimit = this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT;
+
+    const classByGrade = new Map<string, ClassSection>();
+    for (const cls of this.state.classes) {
+      classByGrade.set(cls.gradeLabel, cls);
+    }
+
+    const leavesByStudent = new Map<string, StudentLeaveRequest[]>();
+    const approvedLeavesByStudent = new Map<string, StudentLeaveRequest[]>();
+    for (const lr of this.state.leaveRequests) {
+      const sid = lr.studentId.toLowerCase();
+      if (lr.fromDate.startsWith(yearStr) || lr.toDate.startsWith(yearStr)) {
+        const list = leavesByStudent.get(sid);
+        if (list) list.push(lr);
+        else leavesByStudent.set(sid, [lr]);
+      }
+      if (lr.status === 'Approved') {
+        const appList = approvedLeavesByStudent.get(sid);
+        if (appList) appList.push(lr);
+        else approvedLeavesByStudent.set(sid, [lr]);
+      }
+    }
 
     const activeStudents = this.state.users.filter(
       (u) => u.role === 'student' && u.isActive !== false
     );
-    const studentSummaries = activeStudents.map((stu) => this.computeStudentYearStats(stu, year));
 
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const overallMonthly: MonthlyCatalogPoint[] = monthNames.map((label, idx) => {
-      const present = studentSummaries.reduce((a, s) => a + s.monthlyCatalog[idx].present, 0);
-      const absent = studentSummaries.reduce((a, s) => a + s.monthlyCatalog[idx].absent, 0);
-      const leave = studentSummaries.reduce((a, s) => a + s.monthlyCatalog[idx].leave, 0);
+    const accByIdLower = new Map<
+      string,
+      {
+        user: StoredUserRecord;
+        presentDays: number;
+        absentDays: number;
+        leaveDays: number;
+        monthPresent: number[];
+        monthAbsent: number[];
+        monthLeave: number[];
+        recentDays: StudentRecentDay[];
+      }
+    >();
+
+    for (const stu of activeStudents) {
+      accByIdLower.set(stu.id.toLowerCase(), {
+        user: stu,
+        presentDays: 0,
+        absentDays: 0,
+        leaveDays: 0,
+        monthPresent: new Array(12).fill(0),
+        monthAbsent: new Array(12).fill(0),
+        monthLeave: new Array(12).fill(0),
+        recentDays: [],
+      });
+    }
+
+    const dates = Object.keys(this.state.attendanceByDate)
+      .filter((d) => d.startsWith(yearPrefix))
+      .sort((a, b) => b.localeCompare(a));
+
+    for (const dKey of dates) {
+      const mIdx = Math.max(0, Math.min(11, parseInt(dKey.slice(5, 7), 10) - 1));
+      const dateLabel = formatShortDateLabel(dKey);
+      const dayNumber = dKey.slice(8, 10);
+      const dayClasses = this.state.attendanceByDate[dKey] || [];
+      for (const cls of dayClasses) {
+        for (const stu of cls.students) {
+          const acc = accByIdLower.get(stu.id.toLowerCase());
+          if (!acc) continue;
+          const approvedList = approvedLeavesByStudent.get(stu.id.toLowerCase());
+          const hasApprovedLeave = Boolean(
+            approvedList?.some((lr) => dKey >= lr.fromDate && dKey <= lr.toDate)
+          );
+          const isAutoPresentFromLeave =
+            hasApprovedLeave || stu.remark === 'Present (Leave Approved)';
+
+          if (cls.status !== 'marked' && !isAutoPresentFromLeave) continue;
+
+          const effectiveStatus: AttendanceStatus = isAutoPresentFromLeave ? 'P' : stu.status;
+          if (effectiveStatus === 'P') {
+            acc.presentDays++;
+            acc.monthPresent[mIdx]++;
+          } else if (effectiveStatus === 'A') {
+            acc.absentDays++;
+            acc.monthAbsent[mIdx]++;
+          } else {
+            acc.leaveDays++;
+            acc.monthLeave[mIdx]++;
+          }
+
+          if (acc.recentDays.length < 20) {
+            acc.recentDays.push({
+              id: `${dKey}-${cls.id}`,
+              dateKey: dKey,
+              dayNumber,
+              subject: 'Daily Attendance',
+              dateLabel,
+              teacher: `${cls.teacherName} (Class Teacher)`,
+              period: cls.period,
+              status:
+                effectiveStatus === 'P'
+                  ? 'Present'
+                  : effectiveStatus === 'A'
+                  ? 'Absent'
+                  : 'Leave',
+              note: isAutoPresentFromLeave
+                ? 'Present (Approved Leave)'
+                : stu.leaveReason || stu.remark,
+            });
+          }
+        }
+      }
+    }
+
+    const studentSummaries: StudentYearSummary[] = activeStudents.map((user) => {
+      const sid = user.id.toLowerCase();
+      const acc = accByIdLower.get(sid)!;
+      const totalMarkedDays = acc.presentDays + acc.absentDays + acc.leaveDays;
+      const attendanceRate =
+        totalMarkedDays > 0 ? Number(((acc.presentDays / totalMarkedDays) * 100).toFixed(1)) : 100;
+
+      const relevantLeaves = leavesByStudent.get(sid) || [];
+      let approvedCount = 0;
+      let pendingCount = 0;
+      let rejectedCount = 0;
+      let usedDays = 0;
+      for (const l of relevantLeaves) {
+        if (l.status === 'Approved' || l.status === 'Acknowledged') approvedCount++;
+        else if (l.status === 'Pending') pendingCount++;
+        else if (l.status === 'Rejected') rejectedCount++;
+        if (l.status !== 'Rejected') usedDays += Number(l.days) || 1;
+      }
+
+      const monthlyCatalog: MonthlyCatalogPoint[] = SHORT_MONTHS.map((label, idx) => {
+        const present = acc.monthPresent[idx];
+        const absent = acc.monthAbsent[idx];
+        const leave = acc.monthLeave[idx];
+        const tot = present + absent + leave;
+        return {
+          monthKey: `${year}-${String(idx + 1).padStart(2, '0')}`,
+          label,
+          present,
+          absent,
+          leave,
+          rate: tot > 0 ? Number(((present / tot) * 100).toFixed(1)) : 0,
+        };
+      });
+
+      return {
+        studentId: user.id,
+        studentName: user.name,
+        nickname: user.nickname,
+        className: user.className,
+        classInchargeName: classByGrade.get(user.className)?.teacherName || 'Class Teacher',
+        presentDays: acc.presentDays,
+        absentDays: acc.absentDays,
+        leaveDays: acc.leaveDays,
+        totalMarkedDays,
+        attendanceRate,
+        leaveRequestsSent: approvedCount + pendingCount + rejectedCount,
+        leaveApproved: approvedCount,
+        leaveRejected: rejectedCount,
+        leavePending: pendingCount,
+        leaveDaysUsed: usedDays,
+        annualLeaveLimit,
+        remainingLeaves: Math.max(0, annualLeaveLimit - usedDays),
+        monthlyCatalog,
+        recentDays: acc.recentDays,
+      };
+    });
+
+    const overallMonthly: MonthlyCatalogPoint[] = SHORT_MONTHS.map((label, idx) => {
+      let present = 0;
+      let absent = 0;
+      let leave = 0;
+      for (const s of studentSummaries) {
+        present += s.monthlyCatalog[idx].present;
+        absent += s.monthlyCatalog[idx].absent;
+        leave += s.monthlyCatalog[idx].leave;
+      }
       const tot = present + absent + leave;
       return {
         monthKey: `${year}-${String(idx + 1).padStart(2, '0')}`,
@@ -1367,12 +1783,24 @@ export class MarkItStore {
       };
     });
 
+    const summariesByClass = new Map<string, StudentYearSummary[]>();
+    for (const s of studentSummaries) {
+      const arr = summariesByClass.get(s.className);
+      if (arr) arr.push(s);
+      else summariesByClass.set(s.className, [s]);
+    }
+
     const byClass: ClassYearSummary[] = GRADE_CATALOG.map((g) => {
-      const clsStudents = studentSummaries.filter((s) => s.className === g.name);
-      const clsObj = this.state.classes.find((c) => c.gradeLabel === g.name);
-      const presentMarks = clsStudents.reduce((a, s) => a + s.presentDays, 0);
-      const absentMarks = clsStudents.reduce((a, s) => a + s.absentDays, 0);
-      const leaveMarks = clsStudents.reduce((a, s) => a + s.leaveDays, 0);
+      const clsStudents = summariesByClass.get(g.name) || [];
+      const clsObj = classByGrade.get(g.name);
+      let presentMarks = 0;
+      let absentMarks = 0;
+      let leaveMarks = 0;
+      for (const s of clsStudents) {
+        presentMarks += s.presentDays;
+        absentMarks += s.absentDays;
+        leaveMarks += s.leaveDays;
+      }
       const totalMarks = presentMarks + absentMarks + leaveMarks;
       return {
         gradeCode: g.code,
@@ -1387,15 +1815,20 @@ export class MarkItStore {
       };
     });
 
-    const overallPresent = byClass.reduce((a, c) => a + c.presentMarks, 0);
-    const overallAbsent = byClass.reduce((a, c) => a + c.absentMarks, 0);
-    const overallLeave = byClass.reduce((a, c) => a + c.leaveMarks, 0);
+    let overallPresent = 0;
+    let overallAbsent = 0;
+    let overallLeave = 0;
+    for (const c of byClass) {
+      overallPresent += c.presentMarks;
+      overallAbsent += c.absentMarks;
+      overallLeave += c.leaveMarks;
+    }
     const overallTotal = overallPresent + overallAbsent + overallLeave;
 
     return {
       year,
       availableYears,
-      annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
+      annualLeaveLimit,
       overallPresent,
       overallAbsent,
       overallLeave,
@@ -1439,7 +1872,12 @@ export class MarkItStore {
     };
   }
 
-  public getWorkspaceForUser(user: StoredUserRecord, dateKeyInput?: string, yearInput?: number) {
+  public getWorkspaceForUser(
+    user: StoredUserRecord,
+    dateKeyInput?: string,
+    yearInput?: number,
+    options?: { includeYearAnalytics?: boolean }
+  ) {
     const selectedDate = this.sanitizeDateKey(dateKeyInput);
     const dayClasses = this.getClassesForDate(selectedDate);
     const availableDates = this.getAvailableDates();
@@ -1461,16 +1899,18 @@ export class MarkItStore {
       return n.targetUserId.toLowerCase() === user.id.toLowerCase();
     });
 
+    const indexMaps = this.buildUserIndexMaps();
+
     if (user.role === 'admin') {
       return {
         selectedDate,
         availableDates,
         dailyTrend,
         annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
-        yearAnalytics: this.getYearAnalytics(yearInput),
+        yearAnalytics: options?.includeYearAnalytics === false ? null : this.getYearAnalytics(yearInput),
         classes: dayClasses,
-        classIncharges: this.computeClassIncharges(),
-        subjectClasses: this.computeEnrichedSubjectClasses(),
+        classIncharges: this.computeClassIncharges(indexMaps),
+        subjectClasses: this.computeEnrichedSubjectClasses(undefined, indexMaps),
         teacherAllocations: this.state.teacherAllocations,
         leaveRequests: enrichedLeaves,
         passwordResetRequests: this.state.passwordResetRequests,
@@ -1494,7 +1934,8 @@ export class MarkItStore {
         (l) => myGrades.size === 0 || myGrades.has(l.gradeSection)
       );
       const mySubjectClasses = this.computeEnrichedSubjectClasses(
-        (sc) => sc.teacherId.toLowerCase() === user.id.toLowerCase()
+        (sc) => sc.teacherId.toLowerCase() === user.id.toLowerCase(),
+        indexMaps
       );
       const alloc = this.state.teacherAllocations.find(
         (t) => t.teacherId.toLowerCase() === user.id.toLowerCase()
@@ -1505,7 +1946,7 @@ export class MarkItStore {
         dailyTrend: [],
         annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
         classes: visibleClasses,
-        classIncharges: this.computeClassIncharges(),
+        classIncharges: this.computeClassIncharges(indexMaps),
         subjectClasses: mySubjectClasses,
         teacherAllocations: alloc ? [alloc] : [],
         leaveRequests: teacherLeaves,

@@ -1,6 +1,22 @@
-// Browser / Mobile Web Push & Audio Alert Helper
+// Browser / Mobile Web Push (VAPID PushManager) & Audio Alert Helper
 
 let swRegistration: ServiceWorkerRegistration | null = null;
+
+function urlBase64ToUint8Array(base64Url: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64Url.length % 4)) % 4);
+  const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = window.atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    out[i] = raw.charCodeAt(i);
+  }
+  return out;
+}
+
+function buildUrl(apiBaseUrl: string, path: string): string {
+  const clean = apiBaseUrl.trim().replace(/\/+$/, '');
+  return clean ? `${clean}${path}` : path;
+}
 
 export async function registerNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
@@ -44,6 +60,120 @@ export async function clearDeviceUserInServiceWorker() {
 export function getNotificationPermissionState(): NotificationPermission | 'unsupported' {
   if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
   return Notification.permission;
+}
+
+export async function hasActivePushSubscription(): Promise<boolean> {
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    Notification.permission !== 'granted' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return false;
+  }
+  try {
+    const reg = swRegistration || (await navigator.serviceWorker.getRegistration());
+    if (!reg?.pushManager) return false;
+    const sub = await reg.pushManager.getSubscription();
+    return Boolean(sub);
+  } catch {
+    return false;
+  }
+}
+
+export async function subscribeToWebPush(
+  apiBaseUrl: string,
+  authToken: string | null,
+  deviceId: string
+): Promise<{ ok: boolean; permission: NotificationPermission | 'unsupported'; error?: string }> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return { ok: false, permission: 'unsupported', error: 'Notifications are not supported in this browser.' };
+  }
+  let permission: NotificationPermission = Notification.permission;
+  if (permission !== 'granted') {
+    try {
+      permission = await Notification.requestPermission();
+    } catch {
+      permission = Notification.permission;
+    }
+  }
+  if (permission !== 'granted') {
+    return {
+      ok: false,
+      permission,
+      error: permission === 'denied' ? 'Notifications are blocked in browser settings.' : 'Permission was not granted.',
+    };
+  }
+
+  const reg = (await registerNotificationServiceWorker()) || (await navigator.serviceWorker.ready);
+  if (!reg) {
+    return { ok: false, permission, error: 'Service Worker unavailable.' };
+  }
+
+  if (!('PushManager' in window) || !reg.pushManager || !authToken) {
+    return { ok: true, permission };
+  }
+
+  try {
+    const keyResp = await fetch(buildUrl(apiBaseUrl, '/api/push/vapid-key'));
+    const keyData = (await keyResp.json().catch(() => ({}))) as { publicKey?: string };
+    if (!keyResp.ok || !keyData.publicKey) {
+      return { ok: true, permission };
+    }
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const appKey = urlBase64ToUint8Array(keyData.publicKey);
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appKey.buffer.slice(
+          appKey.byteOffset,
+          appKey.byteOffset + appKey.byteLength
+        ) as ArrayBuffer,
+      });
+    }
+
+    const subJson = sub.toJSON();
+    if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
+      await fetch(buildUrl(apiBaseUrl, '/api/push/subscribe'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          deviceId,
+          subscription: {
+            endpoint: subJson.endpoint,
+            keys: {
+              p256dh: subJson.keys.p256dh,
+              auth: subJson.keys.auth,
+            },
+          },
+        }),
+      });
+    }
+    return { ok: true, permission };
+  } catch {
+    return { ok: true, permission };
+  }
+}
+
+export async function unsubscribeFromWebPush(apiBaseUrl: string, deviceId: string) {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = swRegistration || (await navigator.serviceWorker.getRegistration());
+    const sub = await reg?.pushManager?.getSubscription();
+    const endpoint = sub?.endpoint;
+    await fetch(buildUrl(apiBaseUrl, '/api/push/unsubscribe'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint, deviceId }),
+    }).catch(() => undefined);
+  } catch {
+    // ignore
+  }
 }
 
 export async function requestPushPermission(): Promise<NotificationPermission | 'unsupported'> {

@@ -8,10 +8,13 @@ import {
 } from './types/markit';
 import {
   clearDeviceUserInServiceWorker,
+  getNotificationPermissionState,
+  hasActivePushSubscription,
   registerNotificationServiceWorker,
-  requestPushPermission,
+  subscribeToWebPush,
   syncDeviceUserToServiceWorker,
   triggerDeviceNotification,
+  unsubscribeFromWebPush,
 } from './utils/notifications';
 import {
   AdminTab,
@@ -166,6 +169,7 @@ const state: PortalState = {
   lockedModuleModal: null,
   mobileDrawerOpen: false,
   notifPanelOpen: false,
+  pushEnabled: false,
   forgotModalOpen: false,
   forgotStatusText: null,
   apiBaseUrl: getConfiguredApiBaseUrl(),
@@ -244,8 +248,7 @@ async function api(path: string, opts: RequestInit = {}) {
         ok: false,
         status: resp.status,
         data: {
-          error:
-            'Backend API server is not connected on this domain. Click "Server" above to set your backend URL (or set VITE_API_BASE_URL in Netlify).',
+          error: `Backend API returned HTTP ${resp.status || 500} instead of JSON. Ensure Cloudflare Workers + MARKIT_DO is deployed, or click "Server" above.`,
         },
         networkError: false,
       };
@@ -273,7 +276,11 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.classes = w.classes || [];
   state.classIncharges = w.classIncharges || [];
   state.subjectClasses = w.subjectClasses || [];
-  state.yearAnalytics = w.yearAnalytics || null;
+  if (w.yearAnalytics) {
+    state.yearAnalytics = w.yearAnalytics;
+  } else if (payload.user.role !== 'admin') {
+    state.yearAnalytics = null;
+  }
   state.studentYearSummary = w.studentYearSummary || null;
   state.studentLeaveQuota = w.studentLeaveQuota || null;
   state.leaveRequests = w.leaveRequests || [];
@@ -450,6 +457,13 @@ async function bindActiveDeviceUser(userId: string) {
       method: 'POST',
       body: JSON.stringify({ deviceId: state.deviceId }),
     });
+    if (getNotificationPermissionState() === 'granted') {
+      const subRes = await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+      state.pushEnabled = subRes.ok && (await hasActivePushSubscription());
+      render();
+    } else {
+      state.pushEnabled = false;
+    }
   }
 }
 
@@ -477,7 +491,12 @@ function connectWs() {
     ws.close();
     ws = null;
   }
-  ws = new WebSocket(buildWsUrl(authToken, state.selectedDate));
+  try {
+    ws = new WebSocket(buildWsUrl(authToken, state.selectedDate));
+  } catch {
+    ws = null;
+    return;
+  }
   ws.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data) as {
@@ -541,6 +560,24 @@ async function reloadWorkspace() {
       applyWorkspace(cached);
       render();
     }
+  }
+}
+
+let loadingYearAnalytics = false;
+async function fetchYearAnalytics(year = state.selectedYear) {
+  if (!authToken || state.currentUser.role !== 'admin' || !state.isOnline || loadingYearAnalytics) return;
+  loadingYearAnalytics = true;
+  try {
+    const res = await api(`/api/admin/analytics/year?year=${year}`);
+    if (res.ok && res.data && typeof res.data.year === 'number') {
+      state.yearAnalytics = res.data;
+      if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
+        state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
+      }
+      render();
+    }
+  } finally {
+    loadingYearAnalytics = false;
   }
 }
 
@@ -649,6 +686,8 @@ async function handleSignOut() {
   state.loginPassword = '';
   state.loginError = null;
   state.showLoginPassword = false;
+  state.pushEnabled = false;
+  await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
   await clearDeviceUserInServiceWorker();
   if (tokenToRevoke && navigator.onLine) {
     fetch(buildApiUrl('/api/device/unregister'), {
@@ -705,6 +744,9 @@ function bindEvents() {
       applyWorkspace(res.data);
       render();
       void bindActiveDeviceUser(res.data.user.id);
+      if (res.data.user.role === 'admin' && !state.yearAnalytics) {
+        void fetchYearAnalytics();
+      }
       connectWs();
       void pollDeviceNotifications();
     } else if (res.data?.adminSetupRequired) {
@@ -753,6 +795,9 @@ function bindEvents() {
       applyWorkspace(res.data);
       render();
       void bindActiveDeviceUser(res.data.user.id);
+      if (res.data.user.role === 'admin' && !state.yearAnalytics) {
+        void fetchYearAnalytics();
+      }
       connectWs();
     } else {
       state.loginError = res.data?.error || 'Setup failed';
@@ -981,6 +1026,9 @@ function bindEvents() {
       state.activeClassId = null;
       state.mobileDrawerOpen = false;
       render();
+      if (state.currentUser.role === 'admin' && state.adminTab === 'analytics' && !state.yearAnalytics) {
+        void fetchYearAnalytics();
+      }
       window.scrollTo(0, 0);
     };
   });
@@ -1056,11 +1104,34 @@ function bindEvents() {
       };
     } else if (act === 'enable-push') {
       el.onclick = async () => {
-        const perm = await requestPushPermission();
-        if (perm === 'granted' && state.isAuthenticated) {
+        const res = await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+        if (res.ok && state.isAuthenticated) {
+          state.pushEnabled = await hasActivePushSubscription();
           await bindActiveDeviceUser(state.currentUser.id);
+          await triggerDeviceNotification(
+            'Web Push Active',
+            `Live notifications are enabled for ${state.currentUser.name}.`,
+            'markit-push-enabled'
+          );
+          render();
+          showToast('Web Push notifications enabled on this device!');
+        } else {
+          showToast(res.error || `Notification status: ${res.permission}`);
         }
-        showToast(perm === 'granted' ? 'Alerts enabled for this device!' : `Notification status: ${perm}`);
+      };
+    } else if (act === 'test-push') {
+      el.onclick = async () => {
+        const res = await api('/api/push/test', { method: 'POST' });
+        if (res.ok && res.data?.sent > 0) {
+          showToast(`Web Push sent to ${res.data.sent} device(s)!`);
+        } else {
+          await triggerDeviceNotification(
+            'MarkIt Alert Check',
+            `Notifications are active for ${state.currentUser.name}.`,
+            `markit-test-${Date.now()}`
+          );
+          showToast('Local alert triggered (re-enable Push if blocked in browser).');
+        }
       };
     } else if (act === 'open-notif-panel') {
       el.onclick = () => {
@@ -1769,6 +1840,9 @@ async function bootstrap() {
         if (splashTimer !== null) window.clearTimeout(splashTimer);
         state.showSplash = false;
         void bindActiveDeviceUser(state.currentUser.id);
+        if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
+          void fetchYearAnalytics();
+        }
         connectWs();
         void flushOfflineQueue();
         void pollDeviceNotifications();

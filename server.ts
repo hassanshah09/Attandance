@@ -212,8 +212,12 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     const webRes = await handleMarkItApi(webReq, {
       store,
       broadcastWorkspaceSync,
+      scheduleBackgroundTask: (p) => {
+        void p;
+      },
       allowedOriginsEnv: process.env.ALLOWED_ORIGINS || '',
       appUrlEnv: process.env.APP_URL || '',
+      storageMode: 'node-json',
       onUserIdRedirects: (redirectMap) => {
         for (const sess of wsClients.values()) {
           const nextId = redirectMap.get(sess.userId.toLowerCase());
