@@ -6,6 +6,7 @@ import {
   type SuperAdminOverviewPayload,
   type UserNotification,
   type UserProfile,
+  type UserRole,
 } from '../src/types/markit.ts';
 import {
   type DeviceBinding,
@@ -75,7 +76,7 @@ export function getTenantBlockStatus(tenant: SchoolTenant): {
       expired,
       reason:
         tenant.lockReason?.trim() ||
-        `Access locked for ${tenant.name}. Contact Super Admin (${tenant.code}).`,
+        `You are out of paid plan or access has been locked for ${tenant.name}. Please contact Super Admin (${tenant.code}).`,
     };
   }
   if (expired) {
@@ -83,7 +84,9 @@ export function getTenantBlockStatus(tenant: SchoolTenant): {
       blocked: true,
       locked: false,
       expired: true,
-      reason: `Subscription expired for ${tenant.name}. Contact Super Admin to renew access.`,
+      reason:
+        tenant.lockReason?.trim() ||
+        `You are out of your paid plan — your trial or subscription time for ${tenant.name} has completed. Contact Super Admin to renew access.`,
     };
   }
   return { blocked: false, locked: false, expired: false };
@@ -259,6 +262,8 @@ export class MarkItMultiTenantManager {
       adminPasscode: this.adminPasscode,
       seedMode: 'demo',
       schoolId: DEFAULT_PRIMARY_SCHOOL_ID,
+      schoolName: 'MarkIt Model Academy',
+      schoolCode: 'MK-01',
       initialAdmin: {
         adminId: 'admin',
         principalName: 'Tariq Mahmood',
@@ -327,6 +332,8 @@ export class MarkItMultiTenantManager {
       adminPasscode: schoolId === DEFAULT_PRIMARY_SCHOOL_ID ? this.adminPasscode : '',
       seedMode: 'empty',
       schoolId,
+      schoolName: tenant.name,
+      schoolCode: tenant.code,
       initialAdmin: {
         adminId: tenant.adminId,
         principalName: tenant.principalName,
@@ -505,7 +512,7 @@ export class MarkItMultiTenantManager {
   }):
     | { kind: 'superadmin' }
     | { kind: 'school_user'; tenant: SchoolTenant; store: MarkItStore; user: StoredUserRecord }
-    | { kind: 'blocked'; tenant: SchoolTenant; error: string }
+    | { kind: 'blocked'; tenant: SchoolTenant; userRole: UserRole; expired: boolean; error: string }
     | {
         kind: 'disambiguate';
         matchingSchools: Array<{ id: string; code: string; name: string }>;
@@ -529,12 +536,19 @@ export class MarkItMultiTenantManager {
       if (!tenant) return { kind: 'invalid' };
       const store = this.getSchoolStore(tenant.id);
       if (!store) return { kind: 'invalid' };
-      const user = store.authenticateUser(cleanId, cleanPwd, { deferSave: false });
+      const user = store.authenticateUser(cleanId, cleanPwd, { deferSave: true });
       if (!user) return { kind: 'invalid' };
       const block = getTenantBlockStatus(tenant);
       if (block.blocked) {
-        return { kind: 'blocked', tenant, error: block.reason || 'School portal is locked.' };
+        return {
+          kind: 'blocked',
+          tenant,
+          userRole: user.role,
+          expired: block.expired,
+          error: block.reason || 'School portal is locked.',
+        };
       }
+      store.authenticateUser(cleanId, cleanPwd, { deferSave: false });
       return { kind: 'school_user', tenant, store, user };
     }
 
@@ -577,6 +591,8 @@ export class MarkItMultiTenantManager {
       return {
         kind: 'blocked',
         tenant: single.tenant,
+        userRole: single.user.role,
+        expired: single.block.expired,
         error: single.block.reason || 'School portal is locked.',
       };
     }
@@ -862,6 +878,8 @@ export class MarkItMultiTenantManager {
       adminPasscode: '',
       seedMode: params.seedMode === 'demo' ? 'demo' : 'empty',
       schoolId,
+      schoolName: cleanName,
+      schoolCode: cleanCode,
       initialAdmin: {
         adminId: cleanAdminId,
         principalName: cleanPrincipal,
@@ -889,6 +907,7 @@ export class MarkItMultiTenantManager {
       planType?: SchoolPlanType;
       customDays?: number;
       extendDays?: number;
+      expireNow?: boolean;
       maxStudents?: number;
       maxTeachers?: number;
     }
@@ -948,6 +967,8 @@ export class MarkItMultiTenantManager {
       if (updates.isLocked) {
         this.evictAllSchoolSessions(schoolId);
       }
+    } else if (updates.lockReason !== undefined) {
+      tenant.lockReason = updates.lockReason.trim() || undefined;
     }
 
     if (typeof updates.maxStudents === 'number' && updates.maxStudents > 0) {
@@ -957,7 +978,14 @@ export class MarkItMultiTenantManager {
       tenant.maxTeachers = Math.round(updates.maxTeachers);
     }
 
-    if (updates.planType) {
+    if (updates.expireNow) {
+      tenant.planType = 'custom';
+      tenant.expiresAt = new Date(Date.now() - 60_000).toISOString();
+      if (updates.lockReason?.trim()) {
+        tenant.lockReason = updates.lockReason.trim();
+      }
+      this.evictAllSchoolSessions(schoolId);
+    } else if (updates.planType) {
       tenant.planType = updates.planType;
       tenant.startsAt = new Date().toISOString();
       tenant.expiresAt = computePlanExpiresAt(updates.planType, updates.customDays);

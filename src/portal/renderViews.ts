@@ -6,6 +6,8 @@ import {
   DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
+  deriveSchoolPrefix,
+  formatSchoolUserId,
   GRADE_CATALOG,
   LEAVE_ISSUE_REASONS,
   LOCKED_MODULES,
@@ -130,6 +132,20 @@ export interface PortalState {
   setupAdminName: string;
   setupAdminPassword: string;
   loginError: string | null;
+  schoolLockNotice: {
+    schoolName: string;
+    message: string;
+    isAdmin: boolean;
+    isExpired: boolean;
+  } | null;
+  passwordModalUser: {
+    id: string;
+    name: string;
+    className: string;
+    currentPassword?: string;
+  } | null;
+  bulkPasswordScope: 'all' | 'students' | 'teachers' | 'class';
+  lockingSchool: SchoolTenant | null;
   issuedCred: { id: string; name: string; className: string; password: string } | null;
 }
 
@@ -672,7 +688,26 @@ export function renderLoginScreen(state: PortalState): string {
             </div>
 
             ${
-              state.loginError && state.busyAction !== 'login' && state.busyAction !== 'setup-admin'
+              state.schoolLockNotice
+                ? `<div data-school-lock-notice class="p-4 rounded-xl ${
+                    state.schoolLockNotice.isAdmin
+                      ? 'bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100'
+                      : 'bg-red-50 dark:bg-red-950/50 border-2 border-red-300 dark:border-red-700 text-red-900 dark:text-red-100'
+                  } space-y-1.5 animate-enter">
+                    <div class="flex items-center gap-2 font-display text-sm font-bold">
+                      ${icon('lock', 'w-4 h-4 shrink-0')}
+                      <span>${esc(
+                        state.schoolLockNotice.isAdmin
+                          ? state.schoolLockNotice.isExpired
+                            ? 'Notice: Paid Plan / Trial Completed'
+                            : 'Super Admin Notice — School Locked'
+                          : 'Whole School Portal Locked'
+                      )}</span>
+                    </div>
+                    <p class="text-[11px] font-semibold opacity-80">${esc(state.schoolLockNotice.schoolName)}</p>
+                    <p class="text-xs leading-relaxed font-medium">${esc(state.schoolLockNotice.message)}</p>
+                  </div>`
+                : state.loginError && state.busyAction !== 'login' && state.busyAction !== 'setup-admin'
                 ? `<div data-login-error class="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200 font-medium flex items-center gap-2.5 animate-enter">
                     ${icon('alert', 'w-4 h-4 shrink-0')}
                     <span>${esc(state.loginError)}</span>
@@ -1181,6 +1216,8 @@ export function renderAppShell(state: PortalState): string {
       ${renderNotificationDrawer(state)}
       ${renderLockedModuleModal(state)}
       ${renderFactoryResetModal(state)}
+      ${renderUserPasswordModal(state)}
+      ${renderLockSchoolModal(state)}
       ${renderEditSchoolModal(state)}
 
       <div class="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#070d1b]">
@@ -2411,35 +2448,117 @@ function renderAdminContent(state: PortalState): string {
         ).join('')}
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <form id="provision-user-form" class="lg:col-span-4 card-surface p-5 space-y-3.5 h-fit">
-          <div class="flex items-center gap-2">
-            <span class="text-[#0a2463] dark:text-amber-400">${icon('user-plus', 'w-4 h-4')}</span>
-            <h3 class="font-display text-sm font-bold">Add or Update User</h3>
+      ${(() => {
+        const prefix = deriveSchoolPrefix(
+          state.currentUser.schoolName || state.currentUser.campusName,
+          state.currentUser.campusCode
+        );
+        const computeNextId = (role: 'student' | 'teacher') => {
+          const tag = role === 'teacher' ? 'TCH' : 'STD';
+          const re = new RegExp(`^(?:${prefix})?(?:${tag}|teacher)(\\d+)$`, 'i');
+          let max = 0;
+          const used = new Set(state.directory.map((d) => d.id.toLowerCase()));
+          for (const d of state.directory) {
+            if (d.role !== role) continue;
+            const m = re.exec(d.id.trim());
+            if (m) {
+              const n = parseInt(m[1], 10);
+              if (!Number.isNaN(n) && n > max) max = n;
+            }
+          }
+          let seq = max + 1;
+          let nextId = formatSchoolUserId(prefix, role, seq);
+          while (used.has(nextId.toLowerCase())) {
+            seq++;
+            nextId = formatSchoolUserId(prefix, role, seq);
+          }
+          return nextId;
+        };
+        const suggestedStudentId = computeNextId('student');
+        const suggestedTeacherId = computeNextId('teacher');
+        const defaultAutoId = isStudentClassTab ? suggestedStudentId : suggestedTeacherId;
+        return `
+      <div class="card-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs bg-slate-50/70 dark:bg-slate-900/60">
+        <div class="flex items-center gap-2.5">
+          <span class="w-8 h-8 rounded-lg bg-[#0a2463] text-amber-300 font-display font-bold flex items-center justify-center shrink-0">${esc(prefix)}</span>
+          <div>
+            <p class="font-semibold text-slate-900 dark:text-white">School ID Prefix: <span class="font-mono text-[#0a2463] dark:text-amber-300">${esc(prefix)}</span></p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Auto-generated IDs: Students <span class="font-mono font-semibold">${esc(suggestedStudentId)}</span> · Teachers <span class="font-mono font-semibold">${esc(suggestedTeacherId)}</span> · Default Password: <span class="font-mono font-semibold">${DEFAULT_RELATIVE_PASSWORD}</span></p>
           </div>
-          <select name="role" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
-            <option value="student" ${isStudentClassTab ? 'selected' : ''}>Student (${isStudentClassTab ? esc(state.gradeFilter) : 'Nursery'})</option>
-            <option value="teacher" ${!isStudentClassTab ? 'selected' : ''}>Teacher</option>
-          </select>
-          <input name="id" required placeholder="User ID (e.g. Std0099 or teacher016)" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
-          <input name="name" required placeholder="Full Name" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
-          <input name="password" placeholder="Password (default: ${DEFAULT_RELATIVE_PASSWORD})" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
-          <button type="submit" class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
-            ${busyBtnContent(state, 'provision-user', 'Create Active Login')}
-          </button>
-        </form>
+        </div>
+      </div>
 
-        <div class="lg:col-span-8 card-surface p-5 space-y-3">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-4 space-y-5">
+          <form id="provision-user-form" class="card-surface p-5 space-y-3.5 h-fit" data-next-student-id="${esc(suggestedStudentId)}" data-next-teacher-id="${esc(suggestedTeacherId)}">
+            <div class="flex items-center gap-2">
+              <span class="text-[#0a2463] dark:text-amber-400">${icon('user-plus', 'w-4 h-4')}</span>
+              <h3 class="font-display text-sm font-bold">Add or Update User</h3>
+            </div>
+            <select name="role" data-action="provision-role-change" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+              <option value="student" ${isStudentClassTab ? 'selected' : ''}>Student (${isStudentClassTab ? esc(state.gradeFilter) : 'Nursery'})</option>
+              <option value="teacher" ${!isStudentClassTab ? 'selected' : ''}>Teacher</option>
+            </select>
+            <div>
+              <input name="id" value="${esc(defaultAutoId)}" placeholder="Auto ID (e.g. ${esc(defaultAutoId)})" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+              <p class="text-[10px] text-slate-400 mt-1">Leave auto ID or clear to auto-assign next <span class="font-mono">${esc(prefix)}STD/TCH</span> ID.</p>
+            </div>
+            <input name="name" required placeholder="Full Name" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+            <input name="password" placeholder="Password (default: ${DEFAULT_RELATIVE_PASSWORD})" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+            <button type="submit" class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
+              ${busyBtnContent(state, 'provision-user', 'Create Active Login')}
+            </button>
+          </form>
+
+          <form id="bulk-password-form" class="card-surface p-5 space-y-3.5 h-fit">
+            <div class="flex items-center gap-2">
+              <span class="text-[#0a2463] dark:text-amber-400">${icon('key', 'w-4 h-4')}</span>
+              <h3 class="font-display text-sm font-bold">Bulk &amp; Class-Wise Passwords</h3>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Change passwords for the whole school, all teachers, or a specific class at once.</p>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Target Group</label>
+              <select name="scope" data-action="bulk-pwd-scope-change" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+                <option value="all" ${state.bulkPasswordScope === 'all' ? 'selected' : ''}>Whole School (All Students &amp; Teachers)</option>
+                <option value="students" ${state.bulkPasswordScope === 'students' ? 'selected' : ''}>All Students Only</option>
+                <option value="teachers" ${state.bulkPasswordScope === 'teachers' ? 'selected' : ''}>All Teachers Only</option>
+                <option value="class" ${state.bulkPasswordScope === 'class' ? 'selected' : ''}>Specific Class (Class-Wise)</option>
+              </select>
+            </div>
+            ${
+              state.bulkPasswordScope === 'class'
+                ? `<div>
+                    <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Select Class</label>
+                    <select name="className" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+                      ${GRADE_CATALOG.map(
+                        (g) =>
+                          `<option value="${esc(g.name)}" ${state.gradeFilter === g.name ? 'selected' : ''}>${esc(g.name)}</option>`
+                      ).join('')}
+                    </select>
+                  </div>`
+                : ''
+            }
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">New Password (min 4 chars)</label>
+              <input name="password" required minlength="4" value="${DEFAULT_RELATIVE_PASSWORD}" placeholder="Enter new password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+            </div>
+            <button type="submit" ${state.busyAction === 'bulk-pwd' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#091d4a] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
+              ${busyBtnContent(state, 'bulk-pwd', 'Apply Bulk Password Change')}
+            </button>
+          </form>
+        </div>
+
+        <div class="lg:col-span-8 card-surface p-5 space-y-3 h-fit">
           <div class="relative">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">${icon('search', 'w-4 h-4')}</span>
             <input data-action="dir-search" value="${esc(state.dirSearch)}" placeholder="Search by ID, name, or password..." class="w-full h-10 pl-10 pr-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
           </div>
-          <div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-[430px] overflow-y-auto">
+          <div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-[600px] overflow-y-auto">
             ${
               users.length === 0
                 ? `<p class="py-8 text-center text-xs text-slate-500">No users matched your search in ${esc(state.gradeFilter)}.</p>`
                 : users
-                    .slice(0, 100)
+                    .slice(0, 120)
                     .map((u) => {
                       const pwd = u.assignedPassword || DEFAULT_RELATIVE_PASSWORD;
                       return `
@@ -2456,9 +2575,9 @@ function renderAdminContent(state: PortalState): string {
                           ${icon('copy', 'w-3.5 h-3.5')}
                           <span>Copy</span>
                         </button>
-                        <button type="button" data-reset-pwd="${esc(u.id)}" class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                        <button type="button" data-open-pwd-modal="${esc(u.id)}" class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
                           ${icon('key', 'w-3.5 h-3.5')}
-                          <span>Reset</span>
+                          <span>Change / Reset</span>
                         </button>
                       </div>
                     </div>
@@ -2469,6 +2588,8 @@ function renderAdminContent(state: PortalState): string {
           </div>
         </div>
       </div>
+      `;
+      })()}
     `;
   }
 
@@ -3395,19 +3516,26 @@ function renderSuperAdminContent(state: PortalState): string {
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    data-toggle-school-lock="${esc(school.id)}"
-                    data-next-lock="${school.isLocked ? 'false' : 'true'}"
-                    class="h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                      school.isLocked
-                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                        : 'bg-red-600 hover:bg-red-700 text-white'
-                    }"
-                  >
-                    ${icon('lock', 'w-3.5 h-3.5')}
-                    <span>${school.isLocked ? 'Unlock School' : 'Lock Whole School'}</span>
-                  </button>
+                  ${
+                    school.isLocked
+                      ? `<button
+                          type="button"
+                          data-toggle-school-lock="${esc(school.id)}"
+                          data-next-lock="false"
+                          class="h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white"
+                        >
+                          ${icon('lock', 'w-3.5 h-3.5')}
+                          <span>Unlock School</span>
+                        </button>`
+                      : `<button
+                          type="button"
+                          data-open-lock-school="${esc(school.id)}"
+                          class="h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer bg-red-600 hover:bg-red-700 text-white"
+                        >
+                          ${icon('lock', 'w-3.5 h-3.5')}
+                          <span>Lock Whole School</span>
+                        </button>`
+                  }
                   <button
                     type="button"
                     data-extend-school="${esc(school.id)}"
@@ -3510,11 +3638,86 @@ function renderEditSchoolModal(state: PortalState): string {
             <button type="submit" ${state.busyAction === 'edit-school' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
               ${busyBtnContent(state, 'edit-school', 'Save School Changes')}
             </button>
+            <button type="button" data-expire-school="${esc(s.id)}" class="h-10 px-3 rounded-xl border border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-semibold cursor-pointer">
+              Expire Trial Now
+            </button>
             ${
               s.id !== 'school-main'
                 ? `<button type="button" data-delete-school="${esc(s.id)}" class="h-10 px-3.5 rounded-xl border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-semibold cursor-pointer">Delete School</button>`
                 : ''
             }
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function renderUserPasswordModal(state: PortalState): string {
+  const target = state.passwordModalUser;
+  if (!target) return '';
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Change Password · ${esc(target.name)}</h3>
+            <p class="text-[11px] text-slate-500 font-mono">${esc(target.id)} · ${esc(target.className)}</p>
+          </div>
+          <button type="button" data-action="close-pwd-modal" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+        </div>
+        <form id="single-user-password-form" class="space-y-3">
+          <input type="hidden" name="userId" value="${esc(target.id)}" />
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">New Password (min 4 characters)</label>
+            <input name="password" required minlength="4" value="${esc(target.currentPassword || DEFAULT_RELATIVE_PASSWORD)}" placeholder="Enter new password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <button type="submit" ${state.busyAction === 'single-pwd' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
+              ${busyBtnContent(state, 'single-pwd', 'Save Password')}
+            </button>
+            <button type="button" data-reset-pwd-default="${esc(target.id)}" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">
+              Reset to ${DEFAULT_RELATIVE_PASSWORD}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function renderLockSchoolModal(state: PortalState): string {
+  const s = state.lockingSchool;
+  if (!s) return '';
+  const defaultNotice =
+    s.lockReason?.trim() ||
+    'You are out of your paid plan — your trial or paid access period has completed. Please contact Super Admin to renew.';
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Lock Whole School · ${esc(s.name)}</h3>
+            <p class="text-[11px] text-slate-500">Blocks Admin, all Teachers &amp; all Students from logging in or using the portal.</p>
+          </div>
+          <button type="button" data-action="close-lock-school" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+        </div>
+        <form id="superadmin-lock-school-form" class="space-y-3">
+          <input type="hidden" name="schoolId" value="${esc(s.id)}" />
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Notice Message *</label>
+            <textarea name="lockReason" rows="3" required placeholder="Enter notice shown when Admin tries to access..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">${esc(defaultNotice)}</textarea>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" data-lock-preset="You are out of your paid plan — your trial period has completed. Contact Super Admin to renew." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Trial Completed</button>
+            <button type="button" data-lock-preset="You are out of paid subscription time. Renew your school plan with Super Admin to restore access." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Out of Paid Time</button>
+            <button type="button" data-lock-preset="Portal temporarily suspended by Super Admin. Contact platform support." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Admin Suspended</button>
+          </div>
+          <div class="flex gap-2 pt-1">
+            <button type="button" data-action="close-lock-school" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+            <button type="submit" ${state.busyAction === 'lock-school' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer">
+              ${busyBtnContent(state, 'lock-school', 'Lock Whole School')}
+            </button>
           </div>
         </form>
       </div>

@@ -186,6 +186,36 @@ export const LOCKED_MODULES: LockedModuleItem[] = [
 
 export const DEFAULT_RELATIVE_PASSWORD = 'academy123';
 
+export function deriveSchoolPrefix(schoolName?: string, schoolCode?: string): string {
+  const cleanName = (schoolName || '').trim();
+  if (cleanName) {
+    const words = cleanName
+      .replace(/[^a-zA-Z0-9\s]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter((w) => w.length > 0 && !['of', 'the', 'and', 'for', 'at', 'in'].includes(w.toLowerCase()));
+    if (words.length >= 2) {
+      return words
+        .map((w) => w[0].toUpperCase())
+        .join('')
+        .slice(0, 4);
+    }
+    if (words.length === 1) {
+      const w = words[0].toUpperCase();
+      return w.slice(0, Math.min(4, Math.max(2, w.length)));
+    }
+  }
+  const codeLetters = (schoolCode || '').replace(/[^a-zA-Z]/g, '').toUpperCase();
+  return codeLetters.slice(0, 3) || 'SCH';
+}
+
+export function formatSchoolUserId(prefix: string, role: 'student' | 'teacher', seqNum: number): string {
+  const cleanPrefix = (prefix || 'SCH').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'SCH';
+  const roleTag = role === 'teacher' ? 'TCH' : 'STD';
+  const padded = String(Math.max(1, seqNum)).padStart(3, '0');
+  return `${cleanPrefix}${roleTag}${padded}`;
+}
+
 export type PasswordResetSource = 'login_side' | 'inner_side';
 
 export interface PasswordResetRequest {

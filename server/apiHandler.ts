@@ -304,10 +304,17 @@ function authenticateRequest(
   }
   const block = getTenantBlockStatus(tenant);
   if (block.blocked) {
+    const isAdminUser = session.role === 'admin';
+    const message = isAdminUser
+      ? block.reason || `Access locked for ${tenant.name}.`
+      : `Portal access for ${tenant.name} is currently locked by administration. Please contact your School Principal.`;
     return jsonResponse(
       {
-        error: block.reason || `Access locked for ${tenant.name}.`,
+        error: message,
+        notice: block.reason || message,
         schoolLocked: true,
+        schoolExpired: block.expired,
+        blockedRole: session.role,
         schoolName: tenant.name,
       },
       403,
@@ -433,10 +440,17 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     }
 
     if (result.kind === 'blocked') {
+      const isAdminUser = result.userRole === 'admin';
+      const userMessage = isAdminUser
+        ? result.error
+        : `Portal access for ${result.tenant.name} is locked. Neither students nor teachers can access the portal right now. Contact your School Admin.`;
       return jsonResponse(
         {
-          error: result.error,
+          error: userMessage,
+          notice: isAdminUser ? result.error : userMessage,
           schoolLocked: true,
+          schoolExpired: result.expired,
+          blockedRole: result.userRole,
           schoolName: result.tenant.name,
         },
         403,
@@ -616,16 +630,20 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         planType?: SchoolPlanType;
         customDays?: number;
         extendDays?: number;
+        expireNow?: boolean;
+        maxStudents?: number;
+        maxTeachers?: number;
       }>(req);
 
       const updated = manager.updateSchool(schoolId, body);
       if ('error' in updated) {
         return jsonResponse({ error: updated.error }, 400, cors);
       }
-      if (updated.school.isLocked) {
+      const blockAfter = getTenantBlockStatus(updated.school);
+      if (blockAfter.blocked) {
         onSchoolLocked?.(
           schoolId,
-          updated.school.lockReason || `Portal locked for ${updated.school.name}. Contact Super Admin.`
+          blockAfter.reason || `Portal locked for ${updated.school.name}. Contact Super Admin.`
         );
       } else {
         const schoolStore = manager.getSchoolStore(schoolId);
@@ -910,14 +928,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         guardianName?: string;
         guardianContact?: string;
       }>(req);
-    if (!id || !role || !name || (role !== 'student' && role !== 'teacher')) {
+    if (!role || !name || (role !== 'student' && role !== 'teacher')) {
       return jsonResponse(
-        { error: 'Valid ID, role (student/teacher), and name are required.' },
+        { error: 'Valid role (student/teacher) and full name are required.' },
         400,
         cors
       );
     }
-    if (id.trim().toLowerCase() === 'hassan') {
+    if (id && id.trim().toLowerCase() === 'hassan') {
       return jsonResponse({ error: 'That User ID is reserved.' }, 400, cors);
     }
     const stats = auth.store.getStats();
@@ -972,6 +990,39 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'directory:updated',
       message: `Password issued for ${result.user.id}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/passwords/bulk') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { scope, className, password } = await readJsonBody<{
+      scope?: 'all' | 'students' | 'teachers' | 'class';
+      className?: string;
+      password?: string;
+    }>(req);
+    if (!scope || !['all', 'students', 'teachers', 'class'].includes(scope)) {
+      return jsonResponse({ error: 'Invalid password change scope.' }, 400, cors);
+    }
+    if (scope === 'class' && (!className || !className.trim())) {
+      return jsonResponse({ error: 'Please select a class for class-wise password update.' }, 400, cors);
+    }
+    if (password && password.trim().length > 0 && password.trim().length < 4) {
+      return jsonResponse({ error: 'Password must be at least 4 characters.' }, 400, cors);
+    }
+    const result = auth.store.bulkUpdatePasswords({
+      scope,
+      className,
+      password,
+      actorId: auth.userRecord.id,
+    });
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'directory:updated',
+      message: `Updated ${result.updatedCount} passwords (${result.targetLabel})`,
     });
     return jsonResponse(result, 200, cors);
   }

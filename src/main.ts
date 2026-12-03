@@ -201,6 +201,10 @@ const state: PortalState = {
   setupAdminName: 'Tariq Mahmood',
   setupAdminPassword: '',
   loginError: null,
+  schoolLockNotice: null,
+  passwordModalUser: null,
+  bulkPasswordScope: 'all',
+  lockingSchool: null,
   issuedCred: null,
 };
 
@@ -224,6 +228,49 @@ function showToast(msg: string) {
       render();
     }
   }, 3600);
+}
+
+function handleForcedSchoolLock(params: {
+  schoolName?: string;
+  message?: string;
+  isAdmin: boolean;
+  isExpired: boolean;
+}) {
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  authToken = null;
+  alertedNotifIds.clear();
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  const schoolName = params.schoolName || state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
+  const defaultMsg = params.isAdmin
+    ? 'You are out of your paid plan or your school portal was locked by Super Admin.'
+    : `Portal access for ${schoolName} is currently locked. Neither students nor teachers can access the portal right now. Contact your School Principal.`;
+  state.isAuthenticated = false;
+  state.currentUser = EMPTY_PROFILE;
+  state.notifications = [];
+  state.mobileDrawerOpen = false;
+  state.notifPanelOpen = false;
+  state.activeClassId = null;
+  state.teacherReviewStage = false;
+  state.passwordModalUser = null;
+  state.lockingSchool = null;
+  state.editingSchool = null;
+  state.loginError = null;
+  state.schoolLockNotice = {
+    schoolName,
+    message: params.isAdmin ? params.message || defaultMsg : defaultMsg,
+    isAdmin: params.isAdmin,
+    isExpired: params.isExpired,
+  };
+  void clearDeviceUserInServiceWorker();
+  render();
 }
 
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
@@ -274,6 +321,15 @@ async function api(path: string, opts: RequestInit = {}) {
     state.backendUnreachable = false;
     if (!state.isOnline) {
       state.isOnline = true;
+    }
+    if (resp.status === 403 && data?.schoolLocked && path !== '/api/auth/login' && authToken) {
+      const wasAdmin = state.currentUser.role === 'admin' || data.blockedRole === 'admin';
+      handleForcedSchoolLock({
+        schoolName: data.schoolName,
+        message: data.notice || data.error,
+        isAdmin: wasAdmin,
+        isExpired: Boolean(data.schoolExpired),
+      });
     }
     return { ok: resp.ok, status: resp.status, data, networkError: false };
   } catch {
@@ -574,6 +630,8 @@ function connectWs() {
     try {
       const msg = JSON.parse(ev.data) as {
         type?: string;
+        error?: string;
+        schoolLocked?: boolean;
         workspace?: Record<string, unknown>;
         user?: UserProfile;
         pushAlert?: {
@@ -584,6 +642,16 @@ function connectWs() {
           targetUserIds?: string[];
         } | null;
       };
+      if (msg.type === 'school:locked') {
+        const wasAdmin = state.currentUser.role === 'admin';
+        handleForcedSchoolLock({
+          schoolName: state.currentUser.schoolName || state.currentUser.campusName,
+          message: msg.error || 'Portal locked by Super Admin.',
+          isAdmin: wasAdmin,
+          isExpired: false,
+        });
+        return;
+      }
       if (msg.type === 'workspace:sync') {
         if (msg.user && msg.workspace) {
           if (state.currentUser.id && msg.user.id.toLowerCase() !== state.currentUser.id.toLowerCase()) {
@@ -758,6 +826,10 @@ async function handleSignOut() {
   state.teacherReviewStage = false;
   state.loginPassword = '';
   state.loginError = null;
+  state.schoolLockNotice = null;
+  state.passwordModalUser = null;
+  state.lockingSchool = null;
+  state.editingSchool = null;
   state.showLoginPassword = false;
   state.forceLoginMode = false;
   await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
@@ -793,6 +865,7 @@ function bindEvents() {
     state.loginUserId = userId;
     state.loginPassword = password;
     state.loginError = null;
+    state.schoolLockNotice = null;
     state.busyAction = 'login';
     render();
     const schoolId = state.selectedLoginSchoolId || undefined;
@@ -807,6 +880,7 @@ function bindEvents() {
       localStorage.setItem('markit_onboarding_done', '1');
       alertedNotifIds.clear();
       state.loginError = null;
+      state.schoolLockNotice = null;
       state.loginUserId = '';
       state.loginPassword = '';
       state.matchingSchoolsForLogin = [];
@@ -830,6 +904,15 @@ function bindEvents() {
       }
       connectWs();
       void pollDeviceNotifications();
+    } else if (res.status === 403 && res.data?.schoolLocked) {
+      state.schoolLockNotice = {
+        schoolName: res.data.schoolName || 'School Portal',
+        message: res.data.notice || res.data.error || 'Portal is locked by Super Admin.',
+        isAdmin: res.data.blockedRole === 'admin',
+        isExpired: Boolean(res.data.schoolExpired),
+      };
+      state.loginError = null;
+      render();
     } else if (res.data?.requiresSchoolSelection) {
       state.matchingSchoolsForLogin = res.data.matchingSchools || [];
       state.selectedLoginSchoolId = state.matchingSchoolsForLogin[0]?.id || '';
@@ -943,6 +1026,68 @@ function bindEvents() {
     } else {
       render();
       showToast(res.data?.error || 'Could not create user');
+    }
+  });
+
+  document.getElementById('bulk-password-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'bulk-pwd') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const scope = String(fd.get('scope') || 'all') as PortalState['bulkPasswordScope'];
+    const className = fd.get('className') ? String(fd.get('className')) : undefined;
+    const password = String(fd.get('password') || '').trim();
+    if (password.length < 4) {
+      showToast('Password must be at least 4 characters');
+      return;
+    }
+    state.busyAction = 'bulk-pwd';
+    render();
+    const res = await api('/api/admin/passwords/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ scope, className, password }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      await reloadWorkspace();
+      showToast(
+        `Updated ${res.data.updatedCount ?? 0} password(s) for ${res.data.targetLabel || scope} → ${res.data.password}`
+      );
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not update passwords');
+    }
+  });
+
+  document.getElementById('single-user-password-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'single-pwd') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const userId = String(fd.get('userId') || '').trim();
+    const password = String(fd.get('password') || '').trim();
+    if (!userId || password.length < 4) {
+      showToast('Password must be at least 4 characters');
+      return;
+    }
+    state.busyAction = 'single-pwd';
+    render();
+    const res = await api(`/api/admin/users/${encodeURIComponent(userId)}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.passwordModalUser = null;
+      state.issuedCred = {
+        id: res.data.user.id,
+        name: res.data.user.name,
+        className: res.data.user.className,
+        password: res.data.issuedPassword,
+      };
+      await reloadWorkspace();
+      showToast(`Password saved for ${res.data.user.id}: ${res.data.issuedPassword}`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save password');
     }
   });
 
@@ -1142,6 +1287,36 @@ function bindEvents() {
     } else if (act === 'close-edit-school') {
       el.onclick = () => {
         state.editingSchool = null;
+        render();
+      };
+    } else if (act === 'close-pwd-modal') {
+      el.onclick = () => {
+        state.passwordModalUser = null;
+        render();
+      };
+    } else if (act === 'close-lock-school') {
+      el.onclick = () => {
+        state.lockingSchool = null;
+        render();
+      };
+    } else if (act === 'provision-role-change') {
+      el.onchange = () => {
+        const form = el.closest('form') as HTMLFormElement | null;
+        const idInput = form?.querySelector<HTMLInputElement>('input[name="id"]');
+        if (!form || !idInput) return;
+        const nextStudentId = form.dataset.nextStudentId || '';
+        const nextTeacherId = form.dataset.nextTeacherId || '';
+        const role = (el as HTMLSelectElement).value;
+        const nextAuto = role === 'teacher' ? nextTeacherId : nextStudentId;
+        const cur = idInput.value.trim();
+        if (!cur || cur === nextStudentId || cur === nextTeacherId) {
+          idInput.value = nextAuto;
+        }
+        idInput.placeholder = `Auto ID (e.g. ${nextAuto})`;
+      };
+    } else if (act === 'bulk-pwd-scope-change') {
+      el.onchange = () => {
+        state.bulkPasswordScope = (el as HTMLSelectElement).value as PortalState['bulkPasswordScope'];
         render();
       };
     } else if (act === 'select-login-school') {
@@ -1682,6 +1857,50 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-open-pwd-modal]').forEach((el) => {
+    el.onclick = () => {
+      const targetId = el.dataset.openPwdModal;
+      const found = state.directory.find((u) => u.id === targetId);
+      if (found) {
+        state.passwordModalUser = {
+          id: found.id,
+          name: found.name,
+          className: found.className,
+          currentPassword: found.assignedPassword,
+        };
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reset-pwd-default]').forEach((el) => {
+    el.onclick = async () => {
+      const targetId = el.dataset.resetPwdDefault;
+      if (!targetId) return;
+      state.busyAction = 'single-pwd';
+      render();
+      const res = await api(`/api/admin/users/${encodeURIComponent(targetId)}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data) {
+        state.passwordModalUser = null;
+        state.issuedCred = {
+          id: res.data.user.id,
+          name: res.data.user.name,
+          className: res.data.user.className,
+          password: res.data.issuedPassword,
+        };
+        await reloadWorkspace();
+        showToast(`Password reset for ${res.data.user.id}: ${res.data.issuedPassword}`);
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not reset password');
+      }
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-reset-pwd]').forEach((el) => {
     el.onclick = async () => {
       const res = await api(`/api/admin/users/${el.dataset.resetPwd}/reset-password`, {
@@ -1875,6 +2094,57 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-open-lock-school]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.openLockSchool;
+      const found = state.superAdminOverview?.schools.find((s) => s.id === schoolId);
+      if (found) {
+        state.lockingSchool = found;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-lock-preset]').forEach((el) => {
+    el.onclick = () => {
+      const preset = el.dataset.lockPreset || '';
+      const ta = document.querySelector<HTMLTextAreaElement>(
+        '#superadmin-lock-school-form textarea[name="lockReason"]'
+      );
+      if (ta) {
+        ta.value = preset;
+        ta.focus();
+      }
+    };
+  });
+
+  document.getElementById('superadmin-lock-school-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'lock-school') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const schoolId = String(fd.get('schoolId') || '').trim();
+    const lockReason = String(fd.get('lockReason') || '').trim();
+    if (!schoolId) return;
+    state.busyAction = 'lock-school';
+    render();
+    const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        isLocked: true,
+        lockReason: lockReason || 'Portal locked by Super Admin.',
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.superAdminOverview = res.data.overview;
+      state.lockingSchool = null;
+      showToast('Whole school locked — Admin, Teachers & Students blocked');
+    } else {
+      showToast(res.data?.error || 'Failed to lock school');
+    }
+    render();
+  });
+
   document.querySelectorAll<HTMLElement>('[data-toggle-school-lock]').forEach((el) => {
     el.onclick = async () => {
       const schoolId = el.dataset.toggleSchoolLock;
@@ -1930,6 +2200,34 @@ function bindEvents() {
         state.editingSchool = found;
         render();
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-expire-school]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.expireSchool;
+      if (!schoolId) return;
+      const form = document.getElementById('superadmin-edit-school-form') as HTMLFormElement | null;
+      const lockReasonInput = form?.querySelector<HTMLInputElement>('input[name="lockReason"]');
+      const lockReason = lockReasonInput?.value.trim() || undefined;
+      state.busyAction = 'edit-school';
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          expireNow: true,
+          ...(lockReason ? { lockReason } : {}),
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data) {
+        state.superAdminOverview = res.data.overview;
+        state.editingSchool = null;
+        showToast('School trial/plan expired immediately — Whole school locked');
+      } else {
+        showToast(res.data?.error || 'Failed to expire school plan');
+      }
+      render();
     };
   });
 

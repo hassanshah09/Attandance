@@ -8,6 +8,8 @@ import {
   type DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
+  deriveSchoolPrefix,
+  formatSchoolUserId,
   getTodayDateKey,
   GRADE_CATALOG,
   type MonthlyCatalogPoint,
@@ -85,9 +87,18 @@ export interface DeviceBinding {
   updatedAt: number;
 }
 
+export interface BulkPasswordOverrides {
+  all?: string;
+  students?: string;
+  teachers?: string;
+  byClass?: Record<string, string>;
+}
+
 export interface StoreState {
   adminSetupDone: boolean;
   schoolId?: string;
+  schoolName?: string;
+  schoolCode?: string;
   factoryResetDone?: boolean;
   allowCatalogLazySeed?: boolean;
   users: StoredUserRecord[];
@@ -106,6 +117,7 @@ export interface StoreState {
   vapidKeys?: VapidKeyPair;
   annualLeaveLimit: number;
   broadcastSentAt: string | null;
+  bulkPasswordOverrides?: BulkPasswordOverrides;
   migratedAcademy123?: boolean;
 }
 
@@ -130,6 +142,8 @@ export interface MarkItStoreOptions {
   adminPasscode?: string;
   seedMode?: 'demo' | 'empty';
   schoolId?: string;
+  schoolName?: string;
+  schoolCode?: string;
   initialAdmin?: InitialAdminConfig;
 }
 
@@ -686,12 +700,19 @@ function makeAdminRecord(initialAdmin?: InitialAdminConfig): StoredUserRecord {
   };
 }
 
-function createEmptyStore(initialAdmin?: InitialAdminConfig, schoolId?: string): StoreState {
+function createEmptyStore(
+  initialAdmin?: InitialAdminConfig,
+  schoolId?: string,
+  schoolName?: string,
+  schoolCode?: string
+): StoreState {
   const baseClasses = createEmptyClasses();
   const todayKey = getTodayDateKey();
   return {
     adminSetupDone: Boolean(initialAdmin?.passwordHash),
     schoolId,
+    schoolName,
+    schoolCode,
     factoryResetDone: true,
     allowCatalogLazySeed: false,
     users: [makeAdminRecord(initialAdmin)],
@@ -713,23 +734,62 @@ function createEmptyStore(initialAdmin?: InitialAdminConfig, schoolId?: string):
   };
 }
 
-function createDefaultStore(initialAdmin?: InitialAdminConfig, schoolId?: string): StoreState {
+function createDefaultStore(
+  initialAdmin?: InitialAdminConfig,
+  schoolId?: string,
+  schoolName?: string,
+  schoolCode?: string
+): StoreState {
   const users = makeInitialUsers();
   if (initialAdmin) {
     users[0] = makeAdminRecord(initialAdmin);
   }
-  const baseClasses = makeInitialClasses(users);
+  let baseClasses = makeInitialClasses(users);
+  let allocations = makeInitialAllocations();
+  let subjectClasses = makeInitialSubjectClasses();
+
+  // For custom/additional multi-tenant schools, apply School Acronym IDs (e.g. APSSTD001, APSTCH001)
+  if (schoolId && schoolId !== 'school-main' && (schoolName || schoolCode)) {
+    const prefix = deriveSchoolPrefix(schoolName, schoolCode);
+    const teacherIdMap = new Map<string, string>();
+    let tchSeq = 1;
+    let stdSeq = 1;
+    for (const u of users) {
+      if (u.role === 'teacher') {
+        const nextId = formatSchoolUserId(prefix, 'teacher', tchSeq++);
+        teacherIdMap.set(u.id, nextId);
+        u.id = nextId;
+      } else if (u.role === 'student') {
+        u.id = formatSchoolUserId(prefix, 'student', stdSeq++);
+      }
+    }
+    baseClasses = makeInitialClasses(users).map((cls) => ({
+      ...cls,
+      teacherId: teacherIdMap.get(cls.teacherId) || cls.teacherId,
+    }));
+    allocations = allocations.map((a) => ({
+      ...a,
+      teacherId: teacherIdMap.get(a.teacherId) || a.teacherId,
+    }));
+    subjectClasses = subjectClasses.map((s) => ({
+      ...s,
+      teacherId: teacherIdMap.get(s.teacherId) || s.teacherId,
+    }));
+  }
+
   const todayKey = getTodayDateKey();
   return {
     adminSetupDone: Boolean(initialAdmin?.passwordHash),
     schoolId,
+    schoolName,
+    schoolCode,
     factoryResetDone: false,
     allowCatalogLazySeed: true,
     users,
     classes: baseClasses,
     attendanceByDate: buildSeededHistoricalAttendance(baseClasses, todayKey),
-    teacherAllocations: makeInitialAllocations(),
-    subjectClasses: makeInitialSubjectClasses(),
+    teacherAllocations: allocations,
+    subjectClasses,
     leaveRequests: [],
     auditEvents: [],
     watchlist: [],
@@ -880,6 +940,8 @@ export class MarkItStore {
         this.state = {
           adminSetupDone: Boolean(parsed.adminSetupDone),
           schoolId: parsed.schoolId || options.schoolId,
+          schoolName: options.schoolName || parsed.schoolName,
+          schoolCode: options.schoolCode || parsed.schoolCode,
           factoryResetDone: Boolean(parsed.factoryResetDone),
           allowCatalogLazySeed:
             parsed.allowCatalogLazySeed !== undefined
@@ -915,10 +977,14 @@ export class MarkItStore {
               ? parsed.annualLeaveLimit
               : DEFAULT_ANNUAL_LEAVE_LIMIT,
           broadcastSentAt: parsed.broadcastSentAt ?? null,
+          bulkPasswordOverrides:
+            parsed.bulkPasswordOverrides && typeof parsed.bulkPasswordOverrides === 'object'
+              ? parsed.bulkPasswordOverrides
+              : undefined,
           migratedAcademy123: true,
         };
 
-        if (!isResetOrFresh) {
+        if (!isResetOrFresh && (!this.state.schoolId || this.state.schoolId === 'school-main')) {
           // Ensure all 13 teachers appear in teacherAllocations
           for (const fac of PAKISTANI_FACULTY_PROFILES) {
             if (!this.state.teacherAllocations.some((t) => t.teacherId.toLowerCase() === fac.id.toLowerCase())) {
@@ -942,15 +1008,15 @@ export class MarkItStore {
       } catch {
         this.state =
           options.seedMode === 'empty'
-            ? createEmptyStore(options.initialAdmin, options.schoolId)
-            : createDefaultStore(options.initialAdmin, options.schoolId);
+            ? createEmptyStore(options.initialAdmin, options.schoolId, options.schoolName, options.schoolCode)
+            : createDefaultStore(options.initialAdmin, options.schoolId, options.schoolName, options.schoolCode);
         this.save();
       }
     } else {
       this.state =
         options.seedMode === 'empty'
-          ? createEmptyStore(options.initialAdmin, options.schoolId)
-          : createDefaultStore(options.initialAdmin, options.schoolId);
+          ? createEmptyStore(options.initialAdmin, options.schoolId, options.schoolName, options.schoolCode)
+          : createDefaultStore(options.initialAdmin, options.schoolId, options.schoolName, options.schoolCode);
       this.save();
     }
 
@@ -1054,14 +1120,34 @@ export class MarkItStore {
     if (this.state.factoryResetDone || this.state.allowCatalogLazySeed === false) {
       return undefined;
     }
-    const match = /^std(\d{1,4})$/i.exec(idInput.trim());
-    if (!match) return undefined;
-    const num = parseInt(match[1], 10);
-    if (num < 1 || num > 1300) return undefined;
-    const canonicalId = `Std${String(num).padStart(4, '0')}`;
+    const isCustomSchool = Boolean(this.state.schoolId && this.state.schoolId !== 'school-main');
+    const prefix = deriveSchoolPrefix(this.state.schoolName, this.state.schoolCode);
+    const trimmed = idInput.trim();
+    let num = 0;
+    let canonicalId = '';
+    if (isCustomSchool) {
+      const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const customMatch = new RegExp(`^${escapedPrefix}std(\\d{1,4})$`, 'i').exec(trimmed);
+      if (!customMatch) return undefined;
+      num = parseInt(customMatch[1], 10);
+      if (num < 1 || num > 1300) return undefined;
+      canonicalId = formatSchoolUserId(prefix, 'student', num);
+    } else {
+      const match = /^std(\d{1,4})$/i.exec(trimmed);
+      if (!match) return undefined;
+      num = parseInt(match[1], 10);
+      if (num < 1 || num > 1300) return undefined;
+      canonicalId = `Std${String(num).padStart(4, '0')}`;
+    }
     const existing = this.state.users.find((u) => u.id.toLowerCase() === canonicalId.toLowerCase());
     if (existing) return { user: existing, created: false };
     const entry = getGradeEntryForStudentNumber(num);
+    const overrides = this.state.bulkPasswordOverrides;
+    const effectivePwd =
+      overrides?.byClass?.[entry.name] ||
+      overrides?.students ||
+      overrides?.all ||
+      DEFAULT_RELATIVE_PASSWORD;
     const created: StoredUserRecord = {
       id: canonicalId,
       role: 'student',
@@ -1070,8 +1156,8 @@ export class MarkItStore {
       sectionCode: `${entry.code}-A`,
       guardianName: `${PAKISTANI_STUDENT_LAST[(num + 3) % PAKISTANI_STUDENT_LAST.length]} Family`,
       guardianContact: `+92 300 ${String(5500000 + num)}`,
-      passwordHash: getDefaultPrehash(),
-      visiblePassword: DEFAULT_RELATIVE_PASSWORD,
+      passwordHash: effectivePwd === DEFAULT_RELATIVE_PASSWORD ? getDefaultPrehash() : hashPassword(effectivePwd),
+      visiblePassword: effectivePwd,
       isActive: false,
     };
     this.state.users.push(created);
@@ -2278,8 +2364,31 @@ export class MarkItStore {
     return true;
   }
 
+  public generateNextSchoolUserId(role: 'student' | 'teacher'): string {
+    const prefix = deriveSchoolPrefix(this.state.schoolName, this.state.schoolCode);
+    const tag = role === 'teacher' ? 'TCH' : 'STD';
+    const re = new RegExp(`^(?:${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?(?:${tag}|teacher)(\\d+)$`, 'i');
+    let maxSeq = 0;
+    const usedIds = new Set(this.state.users.map((u) => u.id.toLowerCase()));
+    for (const u of this.state.users) {
+      if (u.role !== role) continue;
+      const m = re.exec(u.id.trim());
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
+      }
+    }
+    let nextSeq = maxSeq + 1;
+    let candidate = formatSchoolUserId(prefix, role, nextSeq);
+    while (usedIds.has(candidate.toLowerCase())) {
+      nextSeq++;
+      candidate = formatSchoolUserId(prefix, role, nextSeq);
+    }
+    return candidate;
+  }
+
   public provisionOrUpdateUser(params: {
-    id: string;
+    id?: string;
     role: 'student' | 'teacher';
     name: string;
     className: string;
@@ -2289,7 +2398,8 @@ export class MarkItStore {
     guardianContact?: string;
     actorId: string;
   }): { user: ProvisionedUser; issuedPassword?: string } {
-    const trimmedId = params.id.trim();
+    const rawId = (params.id || '').trim();
+    const trimmedId = rawId.length > 0 ? rawId : this.generateNextSchoolUserId(params.role);
     const existing = this.state.users.find((u) => u.id.toLowerCase() === trimmedId.toLowerCase());
     const gradeEntry = GRADE_CATALOG.find((g) => g.name === params.className);
     const sectionCode =
@@ -2377,14 +2487,94 @@ export class MarkItStore {
     this.addAudit({
       category: 'roster',
       badgeLabel: 'Password Reset',
-      title: `Password Reset (${user.id})`,
+      title: `Password Updated (${user.id})`,
       target: `${user.name} (${user.id})`,
       actor: `Admin (${actorId})`,
-      changeSummary: 'Password reset by Admin',
-      reason: 'Admin reset user password',
+      changeSummary: `Password changed by Admin`,
+      reason: 'Admin updated user password',
     });
     this.save();
     return { user: this.toPublicUser(user, true), issuedPassword };
+  }
+
+  public bulkUpdatePasswords(params: {
+    scope: 'all' | 'students' | 'teachers' | 'class';
+    className?: string;
+    password?: string;
+    actorId: string;
+  }): { updatedCount: number; issuedPassword: string; targetLabel: string } {
+    const issuedPassword =
+      params.password && params.password.trim().length >= 4
+        ? params.password.trim()
+        : DEFAULT_RELATIVE_PASSWORD;
+    const hashed =
+      issuedPassword === DEFAULT_RELATIVE_PASSWORD ? getDefaultPrehash() : hashPassword(issuedPassword);
+
+    const cleanClass = (params.className || '').trim();
+    const targets = this.state.users.filter((u) => {
+      if (u.role === 'admin') return false;
+      if (params.scope === 'all') return u.role === 'student' || u.role === 'teacher';
+      if (params.scope === 'students') return u.role === 'student';
+      if (params.scope === 'teachers') return u.role === 'teacher';
+      if (params.scope === 'class') {
+        if (cleanClass.toLowerCase() === 'teachers' || cleanClass.toLowerCase() === 'faculty') {
+          return u.role === 'teacher';
+        }
+        return u.role === 'student' && u.className.toLowerCase() === cleanClass.toLowerCase();
+      }
+      return false;
+    });
+
+    for (const u of targets) {
+      u.passwordHash = hashed;
+      u.visiblePassword = issuedPassword;
+    }
+
+    if (!this.state.bulkPasswordOverrides) {
+      this.state.bulkPasswordOverrides = {};
+    }
+    if (params.scope === 'all') {
+      this.state.bulkPasswordOverrides = { all: issuedPassword };
+    } else if (params.scope === 'students') {
+      this.state.bulkPasswordOverrides.students = issuedPassword;
+      this.state.bulkPasswordOverrides.byClass = {};
+    } else if (params.scope === 'teachers') {
+      this.state.bulkPasswordOverrides.teachers = issuedPassword;
+    } else if (params.scope === 'class' && cleanClass) {
+      if (cleanClass.toLowerCase() === 'teachers' || cleanClass.toLowerCase() === 'faculty') {
+        this.state.bulkPasswordOverrides.teachers = issuedPassword;
+      } else {
+        if (!this.state.bulkPasswordOverrides.byClass) {
+          this.state.bulkPasswordOverrides.byClass = {};
+        }
+        this.state.bulkPasswordOverrides.byClass[cleanClass] = issuedPassword;
+      }
+    }
+
+    const targetLabel =
+      params.scope === 'all'
+        ? 'Whole School (All Students & Teachers)'
+        : params.scope === 'students'
+        ? 'All Students'
+        : params.scope === 'teachers'
+        ? 'All Teachers'
+        : cleanClass || 'Selected Class';
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Bulk Password Update',
+      title: `Bulk Password Changed (${targets.length} accounts)`,
+      target: targetLabel,
+      actor: `Admin (${params.actorId})`,
+      changeSummary: `${targets.length} passwords updated across ${targetLabel}`,
+      reason: 'Bulk password update by Admin',
+    });
+    this.save();
+    return {
+      updatedCount: targets.length,
+      issuedPassword,
+      targetLabel,
+    };
   }
 
   public bulkActivateClassPasswords(className: string, actorId: string, reissueAll = false) {
@@ -3408,6 +3598,7 @@ export class MarkItStore {
     this.state.notifications = [];
     this.state.passwordResetRequests = [];
     this.state.broadcastSentAt = null;
+    this.state.bulkPasswordOverrides = undefined;
     this.state.factoryResetDone = true;
     this.state.allowCatalogLazySeed = false;
 
