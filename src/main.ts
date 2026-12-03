@@ -161,6 +161,11 @@ const state: PortalState = {
   feeSearch: '',
   feeStatusFilter: 'all',
   feeClassFilter: 'All',
+  feeFilterTab: 'all',
+  dismissedFeeAlertChallanId: null,
+  classLockModalOpen: false,
+  selectedClassForLock: null,
+  rejectTrxModalChallanId: null,
   feeLaunchScope: 'class',
   timetableGradeFilter: 'Nursery',
   editingTimetableSlot: null,
@@ -2441,28 +2446,7 @@ function bindEvents() {
     };
   });
 
-  document.getElementById('school-logo-url-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target as HTMLFormElement);
-    const logoUrl = String(fd.get('logoUrl') || '').trim();
-    if (!logoUrl) return;
-    state.busyAction = 'upload-logo';
-    render();
-    const res = await api('/api/admin/school-logo', {
-      method: 'POST',
-      body: JSON.stringify({ logoUrl }),
-    });
-    state.busyAction = null;
-    if (res.ok) {
-      state.schoolLogo = res.data.schoolLogo;
-      state.currentUser = { ...state.currentUser, schoolLogo: res.data.schoolLogo };
-      await reloadWorkspace();
-      showToast('Custom school logo URL saved!');
-    } else {
-      render();
-      showToast(res.data?.error || 'Could not update school logo');
-    }
-  });
+
 
   document.getElementById('swap-incharge-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();

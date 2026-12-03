@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   type AttendanceStatus,
   type BankProvider,
+  DEFAULT_RELATIVE_PASSWORD,
   type FeeChallanStatus,
   getTodayDateKey,
   type SchoolPlanType,
@@ -619,6 +620,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       principalName?: string;
       adminId?: string;
       adminPassword?: string;
+      adminEmail?: string;
+      logoUrl?: string;
       planType?: SchoolPlanType;
       customDays?: number;
       maxStudents?: number;
@@ -637,6 +640,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       principalName: String(body.principalName || ''),
       adminId: String(body.adminId || ''),
       adminPassword: String(body.adminPassword || ''),
+      adminEmail: typeof body.adminEmail === 'string' ? body.adminEmail : undefined,
+      logoUrl: typeof body.logoUrl === 'string' ? body.logoUrl : undefined,
       planType,
       customDays: typeof body.customDays === 'number' ? body.customDays : undefined,
       maxStudents: typeof body.maxStudents === 'number' ? body.maxStudents : undefined,
@@ -671,6 +676,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         principalName?: string;
         adminId?: string;
         adminPassword?: string;
+        adminEmail?: string;
+        logoUrl?: string;
         isLocked?: boolean;
         lockReason?: string;
         planType?: SchoolPlanType;
@@ -725,6 +732,49 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         cors
       );
     }
+  }
+
+  if (method === 'GET' && path === '/api/superadmin/emails') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    return jsonResponse({ emails: manager.getEmailLogs() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/emails/dispatch') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      toEmail?: string;
+      recipientName?: string;
+      schoolId?: string;
+      customMessage?: string;
+    }>(req);
+    if (!body.toEmail || !body.toEmail.includes('@')) {
+      return jsonResponse({ error: 'Valid recipient email address is required.' }, 400, cors);
+    }
+    const targetSchool = body.schoolId ? manager.getSchoolById(body.schoolId) : manager.getSchools()[0];
+    const schoolName = targetSchool?.name || 'MarkIt LMS School';
+    const schoolCode = targetSchool?.code || 'SCH-01';
+    const sent = manager.dispatchAccessEmail({
+      toEmail: body.toEmail,
+      recipientName: body.recipientName || 'School Administrator',
+      recipientRole: 'admin',
+      schoolName,
+      schoolCode,
+      subject: `🎓 Portal Access Credentials — ${schoolName}`,
+      bodySnippet: body.customMessage || `Access credentials dispatched for ${schoolName}. Log in to access classes and student portals.`,
+      loginUrl: `/?school=${targetSchool?.id || ''}`,
+      credentials: {
+        loginIdOrEmail: body.toEmail,
+        temporaryPassword: targetSchool ? DEFAULT_RELATIVE_PASSWORD : 'admin123',
+        schoolCode,
+      },
+    });
+    return jsonResponse({ ok: true, email: sent }, 200, cors);
   }
 
   // ==================== SCHOOL ACCOUNT / PROFILE ROUTES ====================
@@ -1499,6 +1549,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       examFee?: number;
       otherFee?: number;
       lateFine?: number;
+      dailyFineRate?: number;
+      graceDays?: number;
       autoLockOnOverdue?: boolean;
     }>(req);
     if (!body.scope || !['all', 'class', 'section', 'student'].includes(body.scope)) {
@@ -1517,6 +1569,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       examFee: Number(body.examFee) || 0,
       otherFee: Number(body.otherFee) || 0,
       lateFine: Number(body.lateFine) || 0,
+      dailyFineRate: body.dailyFineRate !== undefined ? Number(body.dailyFineRate) : 50,
+      graceDays: body.graceDays !== undefined ? Number(body.graceDays) : 5,
       autoLockOnOverdue: body.autoLockOnOverdue !== false,
       actorId: auth.userRecord.id,
     });
@@ -1532,7 +1586,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       },
       {
         title: `New Fee Challan · ${result.sampleChallan.title}`,
-        body: `Rs. ${result.sampleChallan.netAmount.toLocaleString()} due by ${result.sampleChallan.dueDate}. View your Family Invoice.`,
+        body: `Rs. ${result.sampleChallan.netAmount.toLocaleString()} due by ${result.sampleChallan.dueDate}. Grace period: ${result.sampleChallan.graceDays || 5} days.`,
         targetUserIds: result.studentIds,
       }
     );
@@ -1555,6 +1609,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       examFee?: number;
       otherFee?: number;
       lateFine?: number;
+      fixedLateFine?: number;
+      dailyFineRate?: number;
+      graceDays?: number;
       scholarshipPercent?: number;
       scholarshipReason?: string;
       status?: FeeChallanStatus;
@@ -1589,6 +1646,72 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       }
     );
     return jsonResponse({ challan: updated }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/fees/class-lock') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { className, locked, reason } = await readJsonBody<{
+      className?: string;
+      locked?: boolean;
+      reason?: string;
+    }>(req);
+    if (!className) {
+      return jsonResponse({ error: 'Class name is required.' }, 400, cors);
+    }
+    const result = auth.store.setClassFeeLock(className, Boolean(locked), reason, auth.userRecord.id);
+    if (locked) {
+      for (const stuId of result.affectedStudentIds) {
+        manager.evictSingleSchoolUserSessions(auth.tenant.id, stuId);
+      }
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'fees:class-lock',
+      message: `${className} fee portals ${locked ? 'locked' : 'unlocked'} (${result.affectedCount} students)`,
+    });
+    return jsonResponse({ ok: true, ...result }, 200, cors);
+  }
+
+  const verifyProofMatch = /^\/api\/admin\/fees\/([^/]+)\/verify-proof$/.exec(path);
+  if (method === 'POST' && verifyProofMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const challanId = decodeURIComponent(verifyProofMatch[1]);
+    const { action, rejectionReason } = await readJsonBody<{
+      action?: 'verify' | 'reject';
+      rejectionReason?: string;
+    }>(req);
+    const res = auth.store.verifyStudentFeePaymentProof(
+      challanId,
+      action === 'reject' ? 'reject' : 'verify',
+      rejectionReason,
+      auth.userRecord.id
+    );
+    if ('error' in res && res.error) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'fees:verified',
+        message: `${res.challan?.challanNo} proof ${action === 'reject' ? 'rejected' : 'verified and marked PAID'}`,
+      },
+      {
+        title: action === 'reject' ? `Payment TRX Rejected · ${res.challan?.challanNo}` : `Fee Payment Verified · ${res.challan?.challanNo}`,
+        body: action === 'reject'
+          ? (rejectionReason || 'Please verify TRX reference details and resubmit.')
+          : `Payment of Rs. ${res.challan?.netAmount.toLocaleString()} verified by Principal. Status: PAID.`,
+        targetUserIds: res.challan ? [res.challan.studentId] : [],
+      }
+    );
+    return jsonResponse({ ok: true, challan: res.challan }, 200, cors);
   }
 
   const feeLockStudentMatch = /^\/api\/admin\/students\/([^/]+)\/fee-lock$/.exec(path);
@@ -2077,6 +2200,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       schoolId?: string;
       bankProvider?: BankProvider;
       paymentReference?: string;
+      paymentDate?: string;
+      paidAmount?: number;
     }>(req);
 
     const hasToken = Boolean(extractBearerToken(req));
@@ -2094,7 +2219,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         challanId,
         targetStuId,
         body.bankProvider || 'easypaisa',
-        body.paymentReference || ''
+        body.paymentReference || '',
+        body.paymentDate,
+        body.paidAmount
       );
       if ('error' in resProof) {
         return jsonResponse({ error: resProof.error }, 400, cors);
@@ -2135,7 +2262,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         challanId,
         stu.id,
         body.bankProvider || 'easypaisa',
-        body.paymentReference || ''
+        body.paymentReference || '',
+        body.paymentDate,
+        body.paidAmount
       );
       if ('error' in resProof) {
         return jsonResponse({ error: resProof.error }, 400, cors);

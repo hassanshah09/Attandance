@@ -95,6 +95,11 @@ export interface FeeChallan {
   examFee: number;
   otherFee: number;
   lateFine: number;
+  fixedLateFine?: number;
+  dailyFineRate?: number;
+  graceDays?: number;
+  daysLate?: number;
+  accumulatedLateFine?: number;
   baseAmount: number;
   scholarshipPercent: number;
   scholarshipAmount: number;
@@ -106,6 +111,11 @@ export interface FeeChallan {
   paymentBankProvider?: BankProvider;
   paymentBankName?: string;
   paymentReference?: string;
+  paymentDate?: string;
+  paidAmount?: number;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 
@@ -150,6 +160,7 @@ export interface SchoolTenant {
   name: string;
   principalName: string;
   adminId: string;
+  adminEmail?: string;
   logoUrl?: string;
   planType: SchoolPlanType;
   startsAt: string;
@@ -163,6 +174,25 @@ export interface SchoolTenant {
   studentCount?: number;
   activeSessions?: number;
   factoryResetDone?: boolean;
+}
+
+export interface DispatchEmailLog {
+  id: string;
+  toEmail: string;
+  recipientName: string;
+  recipientRole: 'admin' | 'teacher' | 'student';
+  schoolName: string;
+  schoolCode: string;
+  subject: string;
+  bodySnippet: string;
+  loginUrl: string;
+  credentials: {
+    loginIdOrEmail: string;
+    temporaryPassword?: string;
+    schoolCode?: string;
+  };
+  sentAt: string;
+  status: 'Sent' | 'Delivered' | 'Failed';
 }
 
 export interface SuperAdminOverviewPayload {
@@ -291,10 +321,11 @@ export function deriveSchoolPrefix(schoolName?: string, schoolCode?: string): st
 }
 
 export function formatSchoolUserId(prefix: string, role: 'student' | 'teacher', seqNum: number): string {
-  const cleanPrefix = (prefix || 'SCH').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'SCH';
-  const roleTag = role === 'teacher' ? 'TCH' : 'STD';
+  const lettersOnly = (prefix || 'S').trim().replace(/[^a-zA-Z]/g, '');
+  const schoolInitial = lettersOnly.charAt(0).toUpperCase() || 'S';
+  const roleLetter = role === 'teacher' ? 'T' : 'S';
   const padded = String(Math.max(1, seqNum)).padStart(3, '0');
-  return `${cleanPrefix}${roleTag}${padded}`;
+  return `${schoolInitial}${roleLetter}${padded}`;
 }
 
 export type PasswordResetSource = 'login_side' | 'inner_side';
@@ -389,6 +420,13 @@ export function addDaysToDateKey(dateKey: string, deltaDays: number): string {
   const m = String(dt.getMonth() + 1).padStart(2, '0');
   const d = String(dt.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function diffDaysDateKeys(fromKey: string, toKey: string): number {
+  const dt1 = new Date(`${fromKey}T12:00:00`).getTime();
+  const dt2 = new Date(`${toKey}T12:00:00`).getTime();
+  if (Number.isNaN(dt1) || Number.isNaN(dt2)) return 0;
+  return Math.round((dt2 - dt1) / (1000 * 60 * 60 * 24));
 }
 
 export interface StudentRecentDay {

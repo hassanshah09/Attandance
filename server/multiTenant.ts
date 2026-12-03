@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  type DispatchEmailLog,
   getTodayDateKey,
   PLATFORM_LAUNCH_DATE,
   type SchoolPlanType,
@@ -35,6 +36,7 @@ interface TenantRegistryState {
   version: number;
   superAdmin: SuperAdminRecord;
   schools: SchoolTenant[];
+  emailLogs?: DispatchEmailLog[];
 }
 
 interface GlobalSessionsState {
@@ -569,13 +571,30 @@ export class MarkItMultiTenantManager {
       return { kind: 'superadmin' };
     }
 
+    const isEmail = cleanId.includes('@');
+    const lowerId = cleanId.toLowerCase();
+
     // 2. Check target school (if user picked school from disambiguation dropdown)
     if (params.schoolId) {
       const tenant = this.getSchoolById(params.schoolId);
       if (!tenant) return { kind: 'invalid' };
       const store = this.getSchoolStore(tenant.id);
       if (!store) return { kind: 'invalid' };
-      const user = store.authenticateUser(cleanId, cleanPwd, { deferSave: true });
+      let user = store.authenticateUser(cleanId, cleanPwd, { deferSave: true });
+      if (!user && isEmail) {
+        if (tenant.adminEmail && tenant.adminEmail.toLowerCase() === lowerId) {
+          const admin = store.getUsers().find((u) => u.role === 'admin');
+          if (admin && verifyPassword(cleanPwd, admin.passwordHash)) {
+            user = admin;
+          }
+        }
+        if (!user) {
+          const found = store.getUsers().find((u) => u.email && u.email.toLowerCase() === lowerId);
+          if (found && verifyPassword(cleanPwd, found.passwordHash)) {
+            user = found;
+          }
+        }
+      }
       if (!user) return { kind: 'invalid' };
       const block = getTenantBlockStatus(tenant);
       if (block.blocked) {
@@ -606,7 +625,21 @@ export class MarkItMultiTenantManager {
     for (const tenant of this.registry.schools) {
       const store = this.getSchoolStore(tenant.id);
       if (!store) continue;
-      const user = store.authenticateUser(cleanId, cleanPwd, { deferSave: true });
+      let user = store.authenticateUser(cleanId, cleanPwd, { deferSave: true });
+      if (!user && isEmail) {
+        if (tenant.adminEmail && tenant.adminEmail.toLowerCase() === lowerId) {
+          const admin = store.getUsers().find((u) => u.role === 'admin');
+          if (admin && verifyPassword(cleanPwd, admin.passwordHash)) {
+            user = admin;
+          }
+        }
+        if (!user) {
+          const found = store.getUsers().find((u) => u.email && u.email.toLowerCase() === lowerId);
+          if (found && verifyPassword(cleanPwd, found.passwordHash)) {
+            user = found;
+          }
+        }
+      }
       if (user) {
         matches.push({
           tenant,
@@ -892,6 +925,8 @@ export class MarkItMultiTenantManager {
     principalName: string;
     adminId: string;
     adminPassword: string;
+    adminEmail?: string;
+    logoUrl?: string;
     planType: SchoolPlanType;
     customDays?: number;
     maxStudents?: number;
@@ -902,6 +937,8 @@ export class MarkItMultiTenantManager {
     const cleanPrincipal = params.principalName.trim();
     const cleanAdminId = params.adminId.trim();
     const cleanPassword = params.adminPassword.trim();
+    const cleanEmail = params.adminEmail?.trim().toLowerCase() || undefined;
+    const cleanLogo = params.logoUrl?.trim() || undefined;
 
     if (cleanName.length < 2) return { error: 'School name must be at least 2 characters.' };
     if (cleanPrincipal.length < 2) return { error: 'Principal name must be at least 2 characters.' };
@@ -936,6 +973,8 @@ export class MarkItMultiTenantManager {
       name: cleanName,
       principalName: cleanPrincipal,
       adminId: cleanAdminId,
+      adminEmail: cleanEmail,
+      logoUrl: cleanLogo,
       planType: params.planType,
       startsAt: nowIso,
       expiresAt,
@@ -959,11 +998,79 @@ export class MarkItMultiTenantManager {
       },
     });
 
+    if (cleanLogo) {
+      store.setSchoolLogo(cleanLogo, cleanAdminId);
+    }
+
+    const adminUser = store.getUsers().find((u) => u.role === 'admin');
+    if (adminUser && cleanEmail) {
+      adminUser.email = cleanEmail;
+    }
+
     this.schoolStores.set(schoolId, store);
     this.registry.schools.push(tenant);
     this.saveRegistry();
 
+    // Dispatch welcome email if admin email provided
+    if (cleanEmail) {
+      this.dispatchAccessEmail({
+        toEmail: cleanEmail,
+        recipientName: cleanPrincipal,
+        recipientRole: 'admin',
+        schoolName: cleanName,
+        schoolCode: cleanCode,
+        subject: `🎓 Portal Access Granted: Welcome to MarkIt LMS — ${cleanName}`,
+        bodySnippet: `Your administrative access for ${cleanName} is now active. Log in with your email or Admin ID (${cleanAdminId}).`,
+        loginUrl: `/?school=${schoolId}`,
+        credentials: {
+          loginIdOrEmail: cleanEmail,
+          temporaryPassword: cleanPassword,
+          schoolCode: cleanCode,
+        },
+      });
+    }
+
     return { school: tenant };
+  }
+
+  public getEmailLogs(): DispatchEmailLog[] {
+    return this.registry.emailLogs || [];
+  }
+
+  public dispatchAccessEmail(params: {
+    toEmail: string;
+    recipientName: string;
+    recipientRole: 'admin' | 'teacher' | 'student';
+    schoolName: string;
+    schoolCode: string;
+    subject: string;
+    bodySnippet: string;
+    loginUrl: string;
+    credentials: {
+      loginIdOrEmail: string;
+      temporaryPassword?: string;
+      schoolCode?: string;
+    };
+  }): DispatchEmailLog {
+    const log: DispatchEmailLog = {
+      id: `EML-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      toEmail: params.toEmail.trim().toLowerCase(),
+      recipientName: params.recipientName.trim(),
+      recipientRole: params.recipientRole,
+      schoolName: params.schoolName,
+      schoolCode: params.schoolCode,
+      subject: params.subject,
+      bodySnippet: params.bodySnippet,
+      loginUrl: params.loginUrl,
+      credentials: params.credentials,
+      sentAt: new Date().toISOString(),
+      status: 'Sent',
+    };
+    if (!this.registry.emailLogs) this.registry.emailLogs = [];
+    this.registry.emailLogs.unshift(log);
+    this.registry.emailLogs = this.registry.emailLogs.slice(0, 100);
+    this.saveRegistry();
+    return log;
   }
 
   public updateSchool(
@@ -974,6 +1081,8 @@ export class MarkItMultiTenantManager {
       principalName?: string;
       adminId?: string;
       adminPassword?: string;
+      adminEmail?: string;
+      logoUrl?: string;
       isLocked?: boolean;
       lockReason?: string;
       planType?: SchoolPlanType;
@@ -1010,6 +1119,17 @@ export class MarkItMultiTenantManager {
         return { error: 'Reserved Super Admin ID cannot be assigned to a school.' };
       }
       tenant.adminId = nextAdminId;
+    }
+    if (updates.adminEmail !== undefined) {
+      tenant.adminEmail = updates.adminEmail?.trim().toLowerCase() || undefined;
+      const adminUser = store.getUsers().find((u) => u.role === 'admin');
+      if (adminUser) {
+        adminUser.email = tenant.adminEmail;
+      }
+    }
+    if (updates.logoUrl !== undefined) {
+      tenant.logoUrl = updates.logoUrl?.trim() || undefined;
+      store.setSchoolLogo(tenant.logoUrl || null, tenant.adminId);
     }
     if (updates.adminPassword && updates.adminPassword.trim().length > 0 && updates.adminPassword.trim().length < 4) {
       return { error: 'Admin password must be at least 4 characters.' };

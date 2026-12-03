@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
+  diffDaysDateKeys,
   type AttendanceStatus,
   type AuditLogEvent,
   type BankProvider,
@@ -58,6 +59,7 @@ export interface StoredUserRecord {
   id: string;
   role: UserRole;
   name: string;
+  email?: string;
   nickname?: string;
   bio?: string;
   subjectDetails?: string;
@@ -1457,6 +1459,10 @@ export class MarkItStore {
         ? this.state.users.find((u) => u.role === 'admin')
         : undefined)
     );
+  }
+
+  public getUsers(): StoredUserRecord[] {
+    return this.state.users;
   }
 
   public toPublicUser(u: StoredUserRecord, includePassword = false): ProvisionedUser {
@@ -4330,8 +4336,24 @@ export class MarkItStore {
   private syncOverdueStatusesOnChallans(challans: FeeChallan[]): FeeChallan[] {
     const today = getTodayDateKey();
     return challans.map((ch) => {
-      if (ch.status === 'Unpaid' && ch.dueDate && today > ch.dueDate) {
-        return { ...ch, status: 'Overdue' as FeeChallanStatus };
+      ch.dailyFineRate = ch.dailyFineRate !== undefined ? ch.dailyFineRate : 50;
+      ch.graceDays = ch.graceDays !== undefined ? ch.graceDays : 5;
+      if (ch.status !== 'Paid') {
+        if (ch.dueDate && today > ch.dueDate) {
+          const daysLate = Math.max(0, diffDaysDateKeys(ch.dueDate, today));
+          ch.daysLate = daysLate;
+          ch.accumulatedLateFine = daysLate * (ch.dailyFineRate || 50);
+          ch.lateFine = (ch.fixedLateFine || 0) + ch.accumulatedLateFine;
+          ch.baseAmount = ch.tuitionFee + ch.examFee + ch.otherFee + ch.lateFine;
+          ch.scholarshipAmount = Math.round((ch.baseAmount * (ch.scholarshipPercent || 0)) / 100);
+          ch.netAmount = Math.max(0, ch.baseAmount - ch.scholarshipAmount);
+          if (ch.status === 'Unpaid') {
+            return { ...ch, status: 'Overdue' as FeeChallanStatus };
+          }
+        } else {
+          ch.daysLate = 0;
+          ch.accumulatedLateFine = 0;
+        }
       }
       return ch;
     });
@@ -4350,6 +4372,8 @@ export class MarkItStore {
     examFee?: number;
     otherFee?: number;
     lateFine?: number;
+    dailyFineRate?: number;
+    graceDays?: number;
     autoLockOnOverdue?: boolean;
     actorId: string;
   }) {
@@ -4357,8 +4381,10 @@ export class MarkItStore {
     const tuitionFee = Math.max(0, Math.round(Number(params.tuitionFee) || 0));
     const examFee = Math.max(0, Math.round(Number(params.examFee) || 0));
     const otherFee = Math.max(0, Math.round(Number(params.otherFee) || 0));
-    const lateFine = Math.max(0, Math.round(Number(params.lateFine) || 0));
-    const baseAmount = tuitionFee + examFee + otherFee + lateFine;
+    const fixedLateFine = Math.max(0, Math.round(Number(params.lateFine) || 0));
+    const dailyFineRate = params.dailyFineRate !== undefined ? Math.max(0, Math.round(Number(params.dailyFineRate) || 0)) : 50;
+    const graceDays = params.graceDays !== undefined ? Math.max(0, Math.round(Number(params.graceDays) || 0)) : 5;
+    const baseAmount = tuitionFee + examFee + otherFee + fixedLateFine;
     if (baseAmount <= 0) {
       return { error: 'Total fee amount must be greater than Rs. 0.' };
     }
@@ -4407,7 +4433,12 @@ export class MarkItStore {
         tuitionFee,
         examFee,
         otherFee,
-        lateFine,
+        lateFine: fixedLateFine,
+        fixedLateFine,
+        dailyFineRate,
+        graceDays,
+        daysLate: 0,
+        accumulatedLateFine: 0,
         baseAmount,
         scholarshipPercent: 0,
         scholarshipAmount: 0,
@@ -4424,7 +4455,7 @@ export class MarkItStore {
         targetUserId: stu.id,
         type: 'fee',
         title: `Fee Challan Issued · Rs. ${baseAmount.toLocaleString()}`,
-        message: `${challan.title} (${challan.challanNo}) issued on ${cleanIssue}. Due Date: ${cleanDue}.`,
+        message: `${challan.title} (${challan.challanNo}) issued on ${cleanIssue}. Due Date: ${cleanDue}. Grace period: ${graceDays} days.`,
         createdAt: `${nowTime} · Today`,
         read: false,
       });
@@ -4445,7 +4476,7 @@ export class MarkItStore {
           ? params.sectionCode || 'Section'
           : targets[0].id,
       actor: `Admin (${params.actorId})`,
-      changeSummary: `${created.length} challans issued · Rs. ${baseAmount.toLocaleString()} each · Due ${cleanDue}`,
+      changeSummary: `${created.length} challans issued · Rs. ${baseAmount.toLocaleString()} each · Due ${cleanDue} · Rs. ${dailyFineRate}/day late fine`,
       reason: 'Fee launch initiated by Admin',
     });
     this.save();
@@ -4462,6 +4493,9 @@ export class MarkItStore {
       examFee?: number;
       otherFee?: number;
       lateFine?: number;
+      fixedLateFine?: number;
+      dailyFineRate?: number;
+      graceDays?: number;
       scholarshipPercent?: number;
       scholarshipReason?: string;
       status?: FeeChallanStatus;
@@ -4479,8 +4513,26 @@ export class MarkItStore {
     if (updates.tuitionFee !== undefined) ch.tuitionFee = Math.max(0, Math.round(Number(updates.tuitionFee) || 0));
     if (updates.examFee !== undefined) ch.examFee = Math.max(0, Math.round(Number(updates.examFee) || 0));
     if (updates.otherFee !== undefined) ch.otherFee = Math.max(0, Math.round(Number(updates.otherFee) || 0));
-    if (updates.lateFine !== undefined) ch.lateFine = Math.max(0, Math.round(Number(updates.lateFine) || 0));
+    if (updates.fixedLateFine !== undefined) ch.fixedLateFine = Math.max(0, Math.round(Number(updates.fixedLateFine) || 0));
+    if (updates.dailyFineRate !== undefined) ch.dailyFineRate = Math.max(0, Math.round(Number(updates.dailyFineRate) || 0));
+    if (updates.graceDays !== undefined) ch.graceDays = Math.max(0, Math.round(Number(updates.graceDays) || 0));
     if (updates.autoLockOnOverdue !== undefined) ch.autoLockOnOverdue = Boolean(updates.autoLockOnOverdue);
+
+    const today = getTodayDateKey();
+    ch.dailyFineRate = ch.dailyFineRate !== undefined ? ch.dailyFineRate : 50;
+    ch.graceDays = ch.graceDays !== undefined ? ch.graceDays : 5;
+    if (ch.dueDate && today > ch.dueDate && ch.status !== 'Paid') {
+      ch.daysLate = Math.max(0, diffDaysDateKeys(ch.dueDate, today));
+      ch.accumulatedLateFine = ch.daysLate * ch.dailyFineRate;
+    } else {
+      ch.daysLate = 0;
+      ch.accumulatedLateFine = 0;
+    }
+
+    if (updates.lateFine !== undefined && updates.fixedLateFine === undefined) {
+      ch.fixedLateFine = Math.max(0, Math.round(Number(updates.lateFine) || 0));
+    }
+    ch.lateFine = (ch.fixedLateFine || 0) + (ch.accumulatedLateFine || 0);
 
     ch.baseAmount = ch.tuitionFee + ch.examFee + ch.otherFee + ch.lateFine;
     if (updates.scholarshipPercent !== undefined) {
@@ -4578,11 +4630,58 @@ export class MarkItStore {
     return stu;
   }
 
+  public setClassFeeLock(className: string, locked: boolean, reason: string | undefined, actorId: string) {
+    const students = this.state.users.filter(
+      (u) => u.role === 'student' && u.className === className && u.isActive !== false
+    );
+    const lockReason = locked
+      ? reason?.trim() || `Class ${className} portals locked due to unpaid school fee policy.`
+      : undefined;
+
+    const affectedStudentIds: string[] = [];
+    const nowTime = formatNowTime();
+    for (const stu of students) {
+      stu.feePortalLocked = locked;
+      stu.feeLockReason = lockReason;
+      affectedStudentIds.push(stu.id);
+
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-CFLK-${stu.id}`,
+        targetUserId: stu.id,
+        type: 'fee',
+        title: locked ? `Class ${className} Portal Locked` : `Class ${className} Portal Restored`,
+        message: locked
+          ? (lockReason || 'Portal locked by Principal due to pending fees.')
+          : 'Your class portal access has been restored.',
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: locked ? 'Class Fee Locked' : 'Class Fee Unlocked',
+      title: `${className} (${affectedStudentIds.length} Students) ${locked ? 'Locked' : 'Unlocked'}`,
+      target: className,
+      actor: `Admin (${actorId})`,
+      changeSummary: locked
+        ? `Locked fee portals for all ${affectedStudentIds.length} students in ${className}`
+        : `Restored fee portal access for all ${affectedStudentIds.length} students in ${className}`,
+      reason: lockReason || 'Class-level fee enforcement by Admin',
+    });
+
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return { className, locked, affectedCount: affectedStudentIds.length, affectedStudentIds };
+  }
+
   public submitStudentFeePaymentProof(
     challanId: string,
     studentId: string,
     bankProvider: BankProvider,
-    paymentReference: string
+    paymentReference: string,
+    paymentDate?: string,
+    paidAmount?: number
   ) {
     if (!this.state.feeChallans) return { error: 'Challan not found.' };
     const ch = this.state.feeChallans.find(
@@ -4590,21 +4689,24 @@ export class MarkItStore {
     );
     if (!ch) return { error: 'Fee challan not found.' };
     const ref = paymentReference.trim();
-    if (ref.length < 3) return { error: 'Please enter a valid Transaction / Receipt ID.' };
+    if (ref.length < 3) return { error: 'Please enter a valid Transaction / Receipt ID (TRX).' };
 
     const bank = this.getBankAccounts(true).find((b) => b.provider === bankProvider || b.id === bankProvider);
     ch.status = 'PendingVerification';
     ch.paymentBankProvider = bank?.provider || bankProvider;
     ch.paymentBankName = bank?.bankName || bankProvider.toUpperCase();
     ch.paymentReference = ref;
+    ch.paymentDate = paymentDate || getTodayDateKey();
+    ch.paidAmount = paidAmount !== undefined && paidAmount > 0 ? paidAmount : ch.netAmount;
+    ch.rejectionReason = undefined;
 
     this.addAudit({
       category: 'roster',
       badgeLabel: 'Fee Proof Submitted',
       title: `${ch.challanNo} · ${ch.studentName}`,
-      target: `${ch.paymentBankName} · Ref: ${ref}`,
+      target: `${ch.paymentBankName} · TRX #${ref}`,
       actor: `${ch.studentName} (${ch.studentId})`,
-      changeSummary: `Rs. ${ch.netAmount.toLocaleString()} submitted via ${ch.paymentBankName} (awaiting Principal verification)`,
+      changeSummary: `Rs. ${ch.netAmount.toLocaleString()} submitted via ${ch.paymentBankName} · TRX: ${ref} (awaiting Principal verification)`,
       reason: 'Student submitted bank payment reference',
     });
 
@@ -4613,13 +4715,98 @@ export class MarkItStore {
       targetUserId: 'admin',
       type: 'fee',
       title: `Fee Receipt Submitted · ${ch.studentId}`,
-      message: `${ch.studentName} (${ch.className}) submitted Ref #${ref} via ${ch.paymentBankName} for ${ch.challanNo} (Rs. ${ch.netAmount.toLocaleString()}).`,
+      message: `${ch.studentName} (${ch.className}) submitted TRX #${ref} via ${ch.paymentBankName} for ${ch.challanNo} (Rs. ${ch.netAmount.toLocaleString()}).`,
       createdAt: `${formatNowTime()} · Today`,
       read: false,
     });
     this.state.notifications = this.state.notifications.slice(0, 500);
     this.save();
     return { challan: ch };
+  }
+
+  public verifyStudentFeePaymentProof(
+    challanId: string,
+    action: 'verify' | 'reject',
+    rejectionReason: string | undefined,
+    actorId: string
+  ) {
+    if (!this.state.feeChallans) return { error: 'No fee challans found.' };
+    const ch = this.state.feeChallans.find((c) => c.id === challanId);
+    if (!ch) return { error: 'Fee challan not found.' };
+
+    const today = getTodayDateKey();
+    const nowTime = formatNowTime();
+    const stu = this.getUserById(ch.studentId);
+
+    if (action === 'verify') {
+      ch.status = 'Paid';
+      ch.paidAt = today;
+      ch.verifiedBy = actorId;
+      ch.verifiedAt = `${nowTime} · ${today}`;
+      ch.rejectionReason = undefined;
+
+      // Unlock student portal if this was the last unpaid fee
+      if (stu) {
+        const otherUnpaid = (this.state.feeChallans || []).filter(
+          (c) => c.studentId.toLowerCase() === stu.id.toLowerCase() && c.status !== 'Paid' && c.id !== ch.id
+        );
+        if (otherUnpaid.length === 0) {
+          stu.feePortalLocked = false;
+          stu.feeLockReason = undefined;
+        }
+      }
+
+      this.addAudit({
+        category: 'roster',
+        badgeLabel: 'TRX Verified & Paid',
+        title: `${ch.challanNo} · Rs. ${ch.netAmount.toLocaleString()}`,
+        target: `${ch.studentName} (${ch.studentId}) · TRX #${ch.paymentReference || 'N/A'}`,
+        actor: `Admin (${actorId})`,
+        changeSummary: `Verified ${ch.paymentBankName || 'Bank'} transaction #${ch.paymentReference || ''}. Status set to PAID.`,
+        reason: 'Payment verified and confirmed by Principal/Admin',
+      });
+
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-VP`,
+        targetUserId: ch.studentId,
+        type: 'fee',
+        title: `Payment Verified & Paid · ${ch.challanNo}`,
+        message: `Your fee payment of Rs. ${ch.netAmount.toLocaleString()} via ${ch.paymentBankName || 'Bank'} (TRX #${ch.paymentReference || ''}) has been verified. Status is now PAID.`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    } else {
+      ch.status = today > ch.dueDate ? 'Overdue' : 'Unpaid';
+      ch.rejectionReason =
+        rejectionReason?.trim() ||
+        'Transaction ID or payment reference was not found in school account. Please re-check and submit valid TRX.';
+      ch.verifiedBy = undefined;
+      ch.verifiedAt = undefined;
+
+      this.addAudit({
+        category: 'roster',
+        badgeLabel: 'TRX Rejected',
+        title: `${ch.challanNo} · TRX Proof Rejected`,
+        target: `${ch.studentName} (${ch.studentId}) · Ref: ${ch.paymentReference || ''}`,
+        actor: `Admin (${actorId})`,
+        changeSummary: `Rejected payment reference #${ch.paymentReference || ''}. Reason: ${ch.rejectionReason}`,
+        reason: ch.rejectionReason,
+      });
+
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-RP`,
+        targetUserId: ch.studentId,
+        type: 'fee',
+        title: `Payment TRX Rejected · ${ch.challanNo}`,
+        message: `Your payment submission for ${ch.challanNo} was rejected: "${ch.rejectionReason}". Please re-submit a valid TRX reference.`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return { ok: true, challan: ch };
   }
 
   public getStudentFeeLockStatus(
@@ -4632,21 +4819,29 @@ export class MarkItStore {
       (this.state.feeChallans || []).filter((c) => c.studentId.toLowerCase() === user.id.toLowerCase())
     );
     const unpaidChallans = myChallans.filter((c) => c.status !== 'Paid');
-    const overdueAutoChallans = unpaidChallans.filter((c) => c.autoLockOnOverdue && today > c.dueDate);
+
+    // Auto-lock applies ONLY after the 5-day grace period has passed (i.e. daysLate > graceDays)!
+    // During days 1 to 5 past due date, the portal continues to work with late fine accruing!
+    const overdueLockedChallans = unpaidChallans.filter((c) => {
+      if (!c.autoLockOnOverdue || !c.dueDate || today <= c.dueDate) return false;
+      const daysLate = Math.max(0, diffDaysDateKeys(c.dueDate, today));
+      const grace = c.graceDays !== undefined ? c.graceDays : 5;
+      return daysLate > grace;
+    });
 
     if (opts?.ignoreManualLockIfPaidAll && unpaidChallans.length === 0) {
       return null;
     }
 
     const isManuallyLocked = Boolean(user.feePortalLocked);
-    if (!isManuallyLocked && overdueAutoChallans.length === 0) {
+    if (!isManuallyLocked && overdueLockedChallans.length === 0) {
       return null;
     }
 
     const totalDue = unpaidChallans.reduce((acc, c) => acc + c.netAmount, 0);
     const reason = isManuallyLocked
       ? user.feeLockReason || 'Portal access is locked by Administration due to unpaid school fee.'
-      : `Fee submission due date (${overdueAutoChallans[0].dueDate}) has passed. Please clear your fee challan and submit payment reference to unlock the portal.`;
+      : `Fee submission 5-day grace period for ${overdueLockedChallans[0].challanNo} (Due: ${overdueLockedChallans[0].dueDate}) has expired. Daily late fine accrued: Rs. ${(overdueLockedChallans[0].accumulatedLateFine || 0).toLocaleString()}. Please submit fee TRX reference to unlock your portal.`;
 
     return {
       studentId: user.id,
@@ -4657,7 +4852,7 @@ export class MarkItStore {
       schoolLogo: this.state.schoolLogo,
       reason,
       totalDue,
-      overdueCount: overdueAutoChallans.length || unpaidChallans.length,
+      overdueCount: overdueLockedChallans.length || unpaidChallans.length,
       challans: myChallans,
       bankAccounts: this.getBankAccounts(true),
     };

@@ -348,7 +348,7 @@ service cloud.firestore {
       allow update: if isValidId(teacherId) && isAdmin() && isValidTeacherAllocation(incoming()) &&
         incoming().teacherId == existing().teacherId &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['assignedSectionCodes', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'initials', 'subject', 'wing', 'assignedSectionCodes', 'updatedAt']);
       allow delete: if isValidId(teacherId) && isAdmin();
     }
 

@@ -1,5 +1,6 @@
 import {
   addDaysToDateKey,
+  diffDaysDateKeys,
   ASSETS,
   AuditLogEvent,
   BankProvider,
@@ -177,6 +178,11 @@ export interface PortalState {
   feeSearch: string;
   feeStatusFilter: 'all' | FeeChallanStatus;
   feeClassFilter: string;
+  feeFilterTab: 'all' | 'submitted' | 'non-submitted' | 'paid';
+  dismissedFeeAlertChallanId: string | null;
+  classLockModalOpen: boolean;
+  selectedClassForLock: string | null;
+  rejectTrxModalChallanId: string | null;
   feeLaunchScope: 'all' | 'class' | 'section' | 'student';
   timetableGradeFilter: string;
   editingTimetableSlot: TimetableSlot | null;
@@ -4591,10 +4597,6 @@ function renderPasswordProfile(state: PortalState): string {
                     : ''
                 }
               </div>
-              <form id="school-logo-url-form" class="flex gap-2">
-                <input name="logoUrl" value="${esc(state.schoolLogo || '')}" placeholder="Or paste image HTTPS URL..." class="flex-1 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs" />
-                <button type="submit" class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-semibold cursor-pointer">Save URL</button>
-              </form>
             </div>`
           : ''
       }
