@@ -31,6 +31,98 @@ export const GRADE_CATALOG: GradeCatalogEntry[] = [
   { index: 12, name: 'Class 12', code: 'C12', rangeStart: 1201, rangeEnd: 1300, nextGrade: null },
 ];
 
+export const PLATFORM_LAUNCH_DATE = '2027-03-02';
+export const FEATURE_ONBOARDING_VERSION = '2026-12-pak-suite-v3';
+
+export type SectionLetter = 'A' | 'B' | 'C';
+
+export interface ClassSectionConfig {
+  code: string; // e.g. 'C1-A', 'C1-B', 'NUR-A'
+  gradeCode: string; // 'NUR', 'C1'..'C12'
+  gradeName: string; // 'Nursery', 'Class 1'..'Class 12'
+  sectionLetter: SectionLetter; // 'A' | 'B' | 'C'
+  label: string; // '1A', '1B', 'NUR-A'
+  maxCapacity: number; // default 100 per section
+  active: boolean;
+  teacherId: string;
+  teacherName?: string;
+  enrolledCount?: number;
+}
+
+export interface TimetableSlot {
+  id: string;
+  className: string;
+  sectionCode: string;
+  periodNumber: number;
+  isBreak?: boolean;
+  subjectName: string;
+  teacherId: string;
+  teacherName?: string;
+  startTime: string; // '08:00'
+  endTime: string; // '08:40'
+  durationMinutes: number; // 40, or 60 for Class 8 special period
+  room: string;
+}
+
+export type BankProvider = 'easypaisa' | 'jazzcash' | 'ubl' | 'meezan' | 'nbp' | 'other';
+
+export interface SchoolBankAccount {
+  id: string;
+  provider: BankProvider;
+  bankName: string;
+  accountTitle: string;
+  accountNumber: string;
+  iban?: string;
+  branchCode?: string;
+  isActive: boolean;
+}
+
+export type FeeChallanStatus = 'Unpaid' | 'PendingVerification' | 'Paid' | 'Overdue';
+
+export interface FeeChallan {
+  id: string;
+  challanNo: string;
+  studentId: string;
+  studentName: string;
+  guardianName: string;
+  className: string;
+  sectionCode: string;
+  title: string;
+  monthLabel: string;
+  issueDate: string;
+  dueDate: string;
+  tuitionFee: number;
+  examFee: number;
+  otherFee: number;
+  lateFine: number;
+  baseAmount: number;
+  scholarshipPercent: number;
+  scholarshipAmount: number;
+  scholarshipReason?: string;
+  netAmount: number;
+  status: FeeChallanStatus;
+  autoLockOnOverdue: boolean;
+  paidAt?: string;
+  paymentBankProvider?: BankProvider;
+  paymentBankName?: string;
+  paymentReference?: string;
+  createdAt: string;
+}
+
+export interface StudentFeeLockNotice {
+  studentId: string;
+  studentName: string;
+  className: string;
+  sectionCode: string;
+  schoolName: string;
+  schoolLogo?: string;
+  reason: string;
+  totalDue: number;
+  overdueCount: number;
+  challans: FeeChallan[];
+  bankAccounts: SchoolBankAccount[];
+}
+
 export interface UserProfile {
   id: string;
   role: UserRole;
@@ -43,10 +135,12 @@ export interface UserProfile {
   initials: string;
   className?: string;
   sectionCode?: string;
+  sectionLabel?: string;
   campusCode: string;
   campusName: string;
   schoolId?: string;
   schoolName?: string;
+  schoolLogo?: string;
   schoolExpiresAt?: string | null;
 }
 
@@ -56,6 +150,7 @@ export interface SchoolTenant {
   name: string;
   principalName: string;
   adminId: string;
+  logoUrl?: string;
   planType: SchoolPlanType;
   startsAt: string;
   expiresAt: string | null;
@@ -96,6 +191,8 @@ export interface ProvisionedUser {
   guardianContact?: string;
   hasPassword: boolean;
   isActive?: boolean;
+  feePortalLocked?: boolean;
+  feeLockReason?: string;
   assignedPassword?: string;
   previousIds?: string[];
   promotedAt?: string;
@@ -151,20 +248,12 @@ export const LOCKED_MODULES: LockedModuleItem[] = [
       'Teachers will be able to upload class notes, handouts, and study files for students to read inside the portal.',
   },
   {
-    id: 'fees',
-    title: 'Fee & Challan Module',
-    subtitle: 'Monthly fee vouchers, receipts & dues status',
-    audience: 'all',
-    description:
-      'Fee voucher generation, payment receipts, and dues reminders are locked for an upcoming update.',
-  },
-  {
     id: 'exams',
     title: 'Exams & Report Cards',
     subtitle: 'Test marks, grade sheets & term results',
     audience: 'all',
     description:
-      'Exam date sheets, mark entry, and printable term report cards are scheduled for the next milestone.',
+      'Exam date sheets, mark entry, and printable term report cards are scheduled for the 2nd March 2027 milestone.',
   },
   {
     id: 'homework',
@@ -172,15 +261,7 @@ export const LOCKED_MODULES: LockedModuleItem[] = [
     subtitle: 'Class tasks & parent homework notices',
     audience: 'all',
     description:
-      'Daily homework diary entries shared with students and parents will be added soon.',
-  },
-  {
-    id: 'timetable',
-    title: 'Full Campus Timetable',
-    subtitle: 'Weekly period slots & room schedules',
-    audience: 'all',
-    description:
-      'Complete weekly bell schedule and teacher substitution management are coming soon.',
+      'Daily homework diary entries shared with students and parents will be added in the upcoming release.',
   },
 ];
 
@@ -238,7 +319,7 @@ export interface UserNotification {
   targetUserId: string;
   title: string;
   message: string;
-  type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset';
+  type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset' | 'fee' | 'milestone';
   createdAt: string;
   read: boolean;
 }
@@ -259,6 +340,9 @@ export interface StudentRosterItem {
 export interface ClassSection {
   id: string;
   code: string;
+  gradeCode?: string;
+  sectionLetter?: SectionLetter;
+  maxCapacity?: number;
   dateKey?: string;
   gradeGroup: 'g8' | 'g9' | 'g10';
   gradeLabel: string;
@@ -294,6 +378,16 @@ export function getTodayDateKey(): string {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysToDateKey(dateKey: string, deltaDays: number): string {
+  const dt = new Date(`${dateKey}T12:00:00`);
+  if (Number.isNaN(dt.getTime())) return getTodayDateKey();
+  dt.setDate(dt.getDate() + deltaDays);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 

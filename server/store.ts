@@ -1,21 +1,30 @@
 import crypto from 'node:crypto';
 import {
+  addDaysToDateKey,
   type AttendanceStatus,
   type AuditLogEvent,
+  type BankProvider,
   type ClassInchargeAssignment,
   type ClassSection,
+  type ClassSectionConfig,
   type ClassYearSummary,
   type DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
   deriveSchoolPrefix,
+  type FeeChallan,
+  type FeeChallanStatus,
   formatSchoolUserId,
   getTodayDateKey,
   GRADE_CATALOG,
   type MonthlyCatalogPoint,
   type PasswordResetRequest,
   type PasswordResetSource,
+  PLATFORM_LAUNCH_DATE,
   type ProvisionedUser,
+  type SchoolBankAccount,
+  type SectionLetter,
+  type StudentFeeLockNotice,
   type StudentLeaveRequest,
   type StudentRecentDay,
   type StudentRosterItem,
@@ -23,6 +32,7 @@ import {
   type StudentYearSummary,
   type SubjectClass,
   type TeacherAllocation,
+  type TimetableSlot,
   type UserLeaveQuota,
   type UserNotification,
   type UserRole,
@@ -30,6 +40,8 @@ import {
   type YearAnalyticsPayload,
 } from '../src/types/markit.ts';
 import type { VapidKeyPair } from './webPush.ts';
+
+export const CURRENT_SEED_VERSION = '2026-12-pak-v3';
 
 export interface PushSubscriptionRecord {
   endpoint: string;
@@ -57,6 +69,8 @@ export interface StoredUserRecord {
   passwordHash: string | null;
   visiblePassword?: string | null;
   isActive?: boolean;
+  feePortalLocked?: boolean;
+  feeLockReason?: string;
   previousIds?: string[];
   promotedAt?: string;
 }
@@ -95,14 +109,20 @@ export interface BulkPasswordOverrides {
 }
 
 export interface StoreState {
+  seedVersion?: string;
   adminSetupDone: boolean;
   schoolId?: string;
   schoolName?: string;
   schoolCode?: string;
+  schoolLogo?: string;
   factoryResetDone?: boolean;
   allowCatalogLazySeed?: boolean;
   users: StoredUserRecord[];
   classes: ClassSection[];
+  enabledSections?: ClassSectionConfig[];
+  timetableSlots?: TimetableSlot[];
+  bankAccounts?: SchoolBankAccount[];
+  feeChallans?: FeeChallan[];
   attendanceByDate: Record<string, ClassSection[]>;
   teacherAllocations: TeacherAllocation[];
   subjectClasses: StoredSubjectClass[];
@@ -398,11 +418,11 @@ function makeInitialUsers(): StoredUserRecord[] {
   }
 
   for (const entry of GRADE_CATALOG) {
-    // Seed 15 students per grade (12 initial active + 3 reserve); remaining Std0001..Std1300 materialize lazily on login/lookup
-    for (let offset = 1; offset <= 15; offset++) {
+    // Seed 35 students per grade (30 initial active + 5 reserve); remaining Std0001..Std1300 materialize lazily on login/lookup
+    for (let offset = 1; offset <= 35; offset++) {
       const i = entry.rangeStart + offset - 1;
       const id = `Std${String(i).padStart(4, '0')}`;
-      const isInitialActive = offset <= 12;
+      const isInitialActive = offset <= 30;
       const fullName = formalStudentNameForNumber(i);
       users.push({
         id,
@@ -422,150 +442,355 @@ function makeInitialUsers(): StoredUserRecord[] {
   return users;
 }
 
-function buildRosterForGrade(gradeName: string, users: StoredUserRecord[]): StudentRosterItem[] {
-  const activeStudents = users.filter(
-    (u) => u.role === 'student' && u.className === gradeName && u.isActive !== false
-  );
-  const pool =
-    activeStudents.length > 0
-      ? activeStudents
-      : users.filter((u) => u.role === 'student' && u.className === gradeName).slice(0, 12);
+function formatSectionShortLabel(gradeName: string, gradeCode: string, letter: SectionLetter): string {
+  if (gradeCode === 'NUR' || gradeName === 'Nursery') return `Nursery-${letter}`;
+  const num = gradeCode.replace(/^C/, '');
+  return `${num}${letter}`;
+}
 
-  return pool.map((stu, idx) => ({
+function makeInitialSectionConfigs(users: StoredUserRecord[], isEmpty = false): ClassSectionConfig[] {
+  const configs: ClassSectionConfig[] = [];
+  const letters: SectionLetter[] = ['A', 'B', 'C'];
+  for (const g of GRADE_CATALOG) {
+    const fac = isEmpty
+      ? undefined
+      : PAKISTANI_FACULTY_PROFILES.find((f) => f.gradeCode === g.code);
+    const facUser = fac
+      ? users.find((u) => u.role === 'teacher' && u.sectionCode === g.code) ||
+        users.find((u) => u.id.toLowerCase() === fac.id.toLowerCase())
+      : undefined;
+
+    for (const letter of letters) {
+      const code = `${g.code}-${letter}`;
+      configs.push({
+        code,
+        gradeCode: g.code,
+        gradeName: g.name,
+        sectionLetter: letter,
+        label: formatSectionShortLabel(g.name, g.code, letter),
+        maxCapacity: 100,
+        active: letter === 'A',
+        teacherId: letter === 'A' ? facUser?.id || '' : '',
+        teacherName: letter === 'A' ? facUser?.name || 'Unassigned' : 'Unassigned',
+      });
+    }
+  }
+  return configs;
+}
+
+function buildRosterForSection(
+  gradeName: string,
+  sectionCode: string,
+  sectionLetter: SectionLetter,
+  users: StoredUserRecord[],
+  activeSectionsForGrade: SectionLetter[]
+): StudentRosterItem[] {
+  const activeStudents = users.filter((u) => {
+    if (u.role !== 'student' || u.className !== gradeName || u.isActive === false) return false;
+    const stuSec = (u.sectionCode || '').toUpperCase();
+    if (stuSec === sectionCode.toUpperCase()) return true;
+    // Fallback if student's section isn't active yet -> keep under Section A
+    if (sectionLetter === 'A') {
+      const stuLetter = (stuSec.split('-')[1] || 'A') as SectionLetter;
+      return !activeSectionsForGrade.includes(stuLetter);
+    }
+    return false;
+  });
+
+  return activeStudents.slice(0, 100).map((stu, idx) => ({
     id: stu.id,
     roll: String(idx + 1).padStart(2, '0'),
     rollCode: stu.id,
-    name: stu.name,
+    name: stu.name || stu.id,
     nickname: stu.nickname,
     guardianName: stu.guardianName || 'Parent / Guardian',
-    initials: initialsOf(stu.nickname || stu.name),
+    initials: initialsOf(stu.nickname || stu.name || stu.id),
     status: 'P' as AttendanceStatus,
   }));
 }
 
-function makeInitialClasses(users: StoredUserRecord[]): ClassSection[] {
-  return GRADE_CATALOG.map((g, idx) => {
-    const fac =
-      PAKISTANI_FACULTY_PROFILES.find((f) => f.gradeCode === g.code) ||
-      PAKISTANI_FACULTY_PROFILES[idx % PAKISTANI_FACULTY_PROFILES.length];
-    const students = buildRosterForGrade(g.name, users);
-    const totalActive = students.length;
+function makeInitialClasses(users: StoredUserRecord[], sectionConfigs?: ClassSectionConfig[]): ClassSection[] {
+  const configs = sectionConfigs || makeInitialSectionConfigs(users, false);
+  const byGradeActiveLetters = new Map<string, SectionLetter[]>();
+  for (const cfg of configs) {
+    if (!cfg.active) continue;
+    const arr = byGradeActiveLetters.get(cfg.gradeName) || [];
+    arr.push(cfg.sectionLetter);
+    byGradeActiveLetters.set(cfg.gradeName, arr);
+  }
 
-    return {
-      id: `cls-${g.code.toLowerCase()}`,
-      code: g.code,
-      gradeGroup: idx >= 10 ? 'g10' : idx >= 9 ? 'g9' : 'g8',
-      gradeLabel: g.name,
-      sectionLabel: `${g.name} · Daily Class Attendance`,
-      subject: 'Daily Attendance',
-      room: `Room ${101 + idx}`,
-      period: 'Morning Roll Call',
-      timeRange: '08:00 – 08:30',
-      teacherId: fac.id,
-      teacherName: fac.name,
-      teacherCode: `FAC-${fac.id.replace(/\D/g, '')}`,
-      totalStudents: totalActive,
-      status: 'pending',
-      lateCount: 0,
-      students,
-    };
-  });
+  return configs
+    .filter((cfg) => cfg.active)
+    .map((cfg) => {
+      const g = GRADE_CATALOG.find((x) => x.code === cfg.gradeCode) || GRADE_CATALOG[0];
+      const teacher = cfg.teacherId
+        ? users.find((u) => u.role === 'teacher' && u.id.toLowerCase() === cfg.teacherId.toLowerCase())
+        : undefined;
+      const teacherId = teacher?.id || cfg.teacherId || '';
+      const teacherName = teacher?.name || (teacherId ? cfg.teacherName || teacherId : 'Unassigned');
+      const students = buildRosterForSection(
+        g.name,
+        cfg.code,
+        cfg.sectionLetter,
+        users,
+        byGradeActiveLetters.get(g.name) || ['A']
+      );
+
+      return {
+        id: `cls-${cfg.code.toLowerCase()}`,
+        code: cfg.code,
+        gradeCode: g.code,
+        sectionLetter: cfg.sectionLetter,
+        maxCapacity: cfg.maxCapacity || 100,
+        gradeGroup: g.index >= 10 ? 'g10' : g.index >= 9 ? 'g9' : 'g8',
+        gradeLabel: g.name,
+        sectionLabel: `${g.name} · Section ${cfg.label}`,
+        subject: 'Daily Attendance',
+        room: `Room ${101 + g.index}${cfg.sectionLetter === 'A' ? '' : cfg.sectionLetter}`,
+        period: 'Morning Roll Call',
+        timeRange: '08:00 – 08:30',
+        teacherId,
+        teacherName,
+        teacherCode: teacherId ? `FAC-${teacherId.replace(/\D/g, '') || '01'}` : 'UNASSIGNED',
+        totalStudents: students.length,
+        status: 'pending',
+        lateCount: 0,
+        students,
+      };
+    });
 }
 
-function makeInitialAllocations(): TeacherAllocation[] {
+function makeInitialAllocations(users?: StoredUserRecord[]): TeacherAllocation[] {
+  if (users) {
+    const teachers = users.filter((u) => u.role === 'teacher');
+    if (teachers.length > 0) {
+      return teachers.map((t) => ({
+        teacherId: t.id,
+        name: t.name,
+        initials: initialsOf(t.name),
+        subject: t.subject || 'General Studies',
+        wing: 'Class Incharge',
+        assignedSectionCodes: t.sectionCode ? [`${t.sectionCode}-A`] : [],
+      }));
+    }
+  }
   return PAKISTANI_FACULTY_PROFILES.map((fac) => ({
     teacherId: fac.id,
     name: fac.name,
     initials: initialsOf(fac.name),
     subject: fac.subject,
     wing: 'Class Incharge',
-    assignedSectionCodes: [fac.gradeCode],
+    assignedSectionCodes: [`${fac.gradeCode}-A`],
   }));
 }
 
-function makeInitialSubjectClasses(): StoredSubjectClass[] {
-  const subjects: StoredSubjectClass[] = [];
-  const gradeSubjects: Array<{ className: string; code: string; items: Array<[string, string, string]> }> = [
-    {
-      className: 'Nursery',
-      code: 'NUR',
-      items: [
-        ['English Phonics', 'teacher001', '08:30 – 09:15'],
-        ['Early Numeracy', 'teacher014', '09:15 – 10:00'],
-        ['Urdu Qaida', 'teacher003', '10:30 – 11:15'],
-        ['Nazra & Manners', 'teacher005', '11:15 – 12:00'],
-      ],
-    },
-    {
-      className: 'Class 1',
-      code: 'C1',
-      items: [
-        ['English Reading & Writing', 'teacher001', '08:30 – 09:15'],
-        ['Mathematics', 'teacher014', '09:15 – 10:00'],
-        ['Urdu', 'teacher003', '10:30 – 11:15'],
-        ['General Knowledge', 'teacher002', '11:15 – 12:00'],
-      ],
-    },
-    {
-      className: 'Class 2',
-      code: 'C2',
-      items: [
-        ['General Science', 'teacher002', '08:30 – 09:15'],
-        ['English Grammar', 'teacher001', '09:15 – 10:00'],
-        ['Mathematics', 'teacher014', '10:30 – 11:15'],
-      ],
-    },
-  ];
+const PAKISTANI_CURRICULUM_SUBJECTS: Record<string, Array<[string, string]>> = {
+  NUR: [
+    ['English Phonics', 'teacher001'],
+    ['Early Numeracy', 'teacher014'],
+    ['Urdu Qaida', 'teacher003'],
+    ['Nazra & Manners', 'teacher005'],
+    ['General Knowledge', 'teacher002'],
+    ['Art & Activity', 'teacher008'],
+  ],
+  C1: [
+    ['English Reading & Writing', 'teacher001'],
+    ['Mathematics', 'teacher014'],
+    ['Urdu', 'teacher003'],
+    ['Islamiat (Nazra)', 'teacher005'],
+    ['General Knowledge', 'teacher002'],
+    ['Computer Basics', 'teacher031'],
+  ],
+  C2: [
+    ['English Language', 'teacher001'],
+    ['Mathematics', 'teacher006'],
+    ['Urdu', 'teacher003'],
+    ['General Science', 'teacher002'],
+    ['Islamiat', 'teacher005'],
+    ['Social Studies', 'teacher004'],
+  ],
+  C3: [
+    ['English Grammar', 'teacher001'],
+    ['Mathematics', 'teacher014'],
+    ['Urdu Adab', 'teacher003'],
+    ['General Science', 'teacher002'],
+    ['Islamiat', 'teacher005'],
+    ['Social Studies', 'teacher004'],
+  ],
+  C4: [
+    ['English Composition', 'teacher008'],
+    ['Mathematics', 'teacher006'],
+    ['Urdu Literature', 'teacher003'],
+    ['General Science', 'teacher002'],
+    ['Social Studies (Pak Studies)', 'teacher004'],
+    ['Islamiat', 'teacher005'],
+  ],
+  C5: [
+    ['English Language', 'teacher008'],
+    ['Mathematics', 'teacher006'],
+    ['Urdu', 'teacher007'],
+    ['General Science', 'teacher002'],
+    ['Islamiat & Seerah', 'teacher005'],
+    ['Pakistan Studies', 'teacher004'],
+  ],
+  C6: [
+    ['Mathematics', 'teacher006'],
+    ['English Language', 'teacher008'],
+    ['Urdu', 'teacher007'],
+    ['General Science', 'teacher009'],
+    ['History & Geography', 'teacher004'],
+    ['Computer Science & Islamiat', 'teacher031'],
+  ],
+  C7: [
+    ['Mathematics', 'teacher006'],
+    ['English Language', 'teacher008'],
+    ['Urdu & Islamiat', 'teacher007'],
+    ['General Science', 'teacher009'],
+    ['Pakistan Studies', 'teacher004'],
+    ['Computer Science', 'teacher031'],
+  ],
+  C8: [
+    ['English & Composition', 'teacher008'],
+    ['Mathematics', 'teacher006'],
+    ['Urdu', 'teacher007'],
+    ['General Science', 'teacher009'],
+    ['Islamiat & Ethics', 'teacher005'],
+    ['Computer Science & Lab (1 Hr)', 'teacher031'],
+  ],
+  C9: [
+    ['Physics', 'teacher009'],
+    ['Chemistry / Biology', 'teacher010'],
+    ['Mathematics', 'teacher022'],
+    ['English (Matric)', 'teacher008'],
+    ['Urdu & Islamiat', 'teacher007'],
+    ['Computer Science', 'teacher031'],
+  ],
+  C10: [
+    ['Biology / Science', 'teacher010'],
+    ['Physics & Chemistry', 'teacher009'],
+    ['Mathematics (Matric)', 'teacher022'],
+    ['English', 'teacher008'],
+    ['Pakistan Studies & Urdu', 'teacher004'],
+    ['Computer Science', 'teacher031'],
+  ],
+  C11: [
+    ['Physics', 'teacher022'],
+    ['Chemistry', 'teacher009'],
+    ['Mathematics / Biology', 'teacher010'],
+    ['English (HSSC-I)', 'teacher008'],
+    ['Urdu (HSSC-I)', 'teacher007'],
+    ['Computer Science / Islamiat', 'teacher031'],
+  ],
+  C12: [
+    ['Computer Science', 'teacher031'],
+    ['Physics & Applied Maths', 'teacher022'],
+    ['Chemistry / Biology', 'teacher010'],
+    ['English (HSSC-II)', 'teacher008'],
+    ['Urdu (HSSC-II)', 'teacher007'],
+    ['Pakistan Studies', 'teacher004'],
+  ],
+};
+
+function makeInitialTimetableSlots(teacherIdMap?: Map<string, string>): TimetableSlot[] {
+  const slots: TimetableSlot[] = [];
+  const mapTid = (tid: string) => teacherIdMap?.get(tid) || tid;
 
   for (const g of GRADE_CATALOG) {
-    const preset = gradeSubjects.find((x) => x.className === g.name);
-    if (preset) {
-      preset.items.forEach(([subName, tid, sched], idx) => {
-        subjects.push({
-          id: `SUBJ-${g.code}-${idx + 1}`,
-          className: g.name,
-          sectionCode: g.code,
-          subjectName: subName,
-          teacherId: tid,
-          schedule: sched,
-          room: `Room ${101 + g.index}`,
-        });
+    const subjects = PAKISTANI_CURRICULUM_SUBJECTS[g.code] || PAKISTANI_CURRICULUM_SUBJECTS.C1;
+    const room = `Room ${101 + g.index}`;
+    const isClass8 = g.code === 'C8';
+
+    // Period 1..4 (40 mins each: 08:00 -> 10:40)
+    const morningSchedule: Array<[number, string, string, number]> = [
+      [1, '08:00', '08:40', 40],
+      [2, '08:40', '09:20', 40],
+      [3, '09:20', '10:00', 40],
+      [4, '10:00', '10:40', 40],
+    ];
+    for (let idx = 0; idx < morningSchedule.length; idx++) {
+      const [pNum, start, end, dur] = morningSchedule[idx];
+      const [subName, rawTid] = subjects[idx];
+      slots.push({
+        id: `TT-${g.code}-P${pNum}`,
+        className: g.name,
+        sectionCode: `${g.code}-A`,
+        periodNumber: pNum,
+        isBreak: false,
+        subjectName: subName,
+        teacherId: mapTid(rawTid),
+        startTime: start,
+        endTime: end,
+        durationMinutes: dur,
+        room,
       });
-    } else {
-      const incharge =
-        PAKISTANI_FACULTY_PROFILES.find((f) => f.gradeCode === g.code) || PAKISTANI_FACULTY_PROFILES[0];
-      subjects.push(
-        {
-          id: `SUBJ-${g.code}-1`,
-          className: g.name,
-          sectionCode: g.code,
-          subjectName: incharge.subject,
-          teacherId: incharge.id,
-          schedule: '08:30 – 09:15',
-          room: `Room ${101 + g.index}`,
-        },
-        {
-          id: `SUBJ-${g.code}-2`,
-          className: g.name,
-          sectionCode: g.code,
-          subjectName: 'English Language',
-          teacherId: g.index >= 7 ? 'teacher008' : 'teacher001',
-          schedule: '09:15 – 10:00',
-          room: `Room ${101 + g.index}`,
-        },
-        {
-          id: `SUBJ-${g.code}-3`,
-          className: g.name,
-          sectionCode: g.code,
-          subjectName: 'Urdu & Islamiat',
-          teacherId: g.index >= 6 ? 'teacher007' : 'teacher005',
-          schedule: '10:30 – 11:15',
-          room: `Room ${101 + g.index}`,
-        }
-      );
     }
+
+    // Standard Pakistani School Break: 10:40 - 11:20
+    slots.push({
+      id: `TT-${g.code}-BRK`,
+      className: g.name,
+      sectionCode: `${g.code}-A`,
+      periodNumber: 0,
+      isBreak: true,
+      subjectName: 'Break / Recess',
+      teacherId: '',
+      teacherName: 'All Staff Duty',
+      startTime: '10:40',
+      endTime: '11:20',
+      durationMinutes: 40,
+      room: 'Courtyard / Canteen',
+    });
+
+    // Period 5 (40m) & Period 6 (40m standard, 60m / 1 Hour for Class 8!)
+    const [sub5, tid5] = subjects[4];
+    slots.push({
+      id: `TT-${g.code}-P5`,
+      className: g.name,
+      sectionCode: `${g.code}-A`,
+      periodNumber: 5,
+      isBreak: false,
+      subjectName: sub5,
+      teacherId: mapTid(tid5),
+      startTime: '11:20',
+      endTime: '12:00',
+      durationMinutes: 40,
+      room,
+    });
+
+    const [sub6, tid6] = subjects[5];
+    slots.push({
+      id: `TT-${g.code}-P6`,
+      className: g.name,
+      sectionCode: `${g.code}-A`,
+      periodNumber: 6,
+      isBreak: false,
+      subjectName: sub6,
+      teacherId: mapTid(tid6),
+      startTime: '12:00',
+      endTime: isClass8 ? '13:00' : '12:40',
+      durationMinutes: isClass8 ? 60 : 40,
+      room,
+    });
   }
-  return subjects;
+  return slots;
+}
+
+function deriveSubjectClassesFromTimetable(slots: TimetableSlot[]): StoredSubjectClass[] {
+  return slots
+    .filter((s) => !s.isBreak)
+    .map((s) => ({
+      id: s.id,
+      className: s.className,
+      sectionCode: s.sectionCode,
+      subjectName: s.subjectName,
+      teacherId: s.teacherId,
+      schedule: `${s.startTime} – ${s.endTime} (${s.durationMinutes}m)`,
+      room: s.room,
+    }));
+}
+
+function makeInitialSubjectClasses(): StoredSubjectClass[] {
+  return deriveSubjectClassesFromTimetable(makeInitialTimetableSlots());
 }
 
 function enumerateDateRange(fromDate: string, toDate: string, maxDays = 31): string[] {
@@ -604,69 +829,23 @@ function cloneClassesForDate(baseClasses: ClassSection[], dateKey: string): Clas
   }));
 }
 
-function buildSeededHistoricalAttendance(baseClasses: ClassSection[], todayKey: string): Record<string, ClassSection[]> {
-  const map: Record<string, ClassSection[]> = {};
-  const todayDt = new Date(`${todayKey}T12:00:00`);
-  const year = todayDt.getFullYear();
-  const currentMonthIdx = todayDt.getMonth(); // 0..11
-
-  // Seed up to 3 representative past school days in current year so yearly graphs work immediately while keeping Cloudflare cold-start <5ms
-  const sampleDates: string[] = [];
-  const candidateMonths =
-    currentMonthIdx >= 2
-      ? [0, Math.floor(currentMonthIdx / 2), currentMonthIdx]
-      : [currentMonthIdx];
-  for (const m of candidateMonths) {
-    const dt = new Date(year, m, 15, 12, 0, 0);
-    if (dt.getDay() === 0) dt.setDate(16);
-    if (dt < todayDt) {
-      const yStr = dt.getFullYear();
-      const mStr = String(dt.getMonth() + 1).padStart(2, '0');
-      const dStr = String(dt.getDate()).padStart(2, '0');
-      const k = `${yStr}-${mStr}-${dStr}`;
-      if (!sampleDates.includes(k)) sampleDates.push(k);
-    }
-  }
-  for (let offset = 1; offset <= 4 && sampleDates.length < 3; offset++) {
-    const dt = new Date(todayDt.getTime());
-    dt.setDate(dt.getDate() - offset);
-    if (dt.getDay() === 0) continue;
-    const dKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-    if (!sampleDates.includes(dKey)) sampleDates.push(dKey);
-  }
-
-  sampleDates.forEach((dKey, dayIdx) => {
-    const dayClasses = cloneClassesForDate(baseClasses, dKey).map((cls, clsIdx) => ({
-      ...cls,
-      status: 'marked' as const,
-      submittedTime: '08:25 AM',
-      submittedAtMs: Date.now() - (dayIdx + 1) * 86_400_000,
-      lastSyncedAt: '08:25 AM',
-      students: cls.students.map((stu, stuIdx) => {
-        const hash = (dayIdx * 7 + clsIdx * 3 + stuIdx * 11) % 20;
-        const status: AttendanceStatus = hash === 0 ? 'A' : hash === 1 ? 'L' : 'P';
-        return {
-          ...stu,
-          status,
-          leaveReason: status === 'L' ? 'Sick Leave' : undefined,
-        };
-      }),
-    }));
-    map[dKey] = dayClasses;
-  });
-
-  // Today stays pending until the Class Incharge submits it live
-  map[todayKey] = cloneClassesForDate(baseClasses, todayKey);
-  return map;
+function buildSeededHistoricalAttendance(_baseClasses: ClassSection[], todayKey: string): Record<string, ClassSection[]> {
+  // Fresh present-date reset: start with Today (present date) clean & ready for attendance
+  return {
+    [todayKey]: cloneClassesForDate(_baseClasses, todayKey),
+  };
 }
 
 function createEmptyClasses(): ClassSection[] {
   return GRADE_CATALOG.map((g, idx) => ({
-    id: `cls-${g.code.toLowerCase()}`,
-    code: g.code,
+    id: `cls-${g.code.toLowerCase()}-a`,
+    code: `${g.code}-A`,
+    gradeCode: g.code,
+    sectionLetter: 'A',
+    maxCapacity: 100,
     gradeGroup: idx >= 10 ? 'g10' : idx >= 9 ? 'g9' : 'g8',
     gradeLabel: g.name,
-    sectionLabel: `${g.name} · Daily Class Attendance`,
+    sectionLabel: `${g.name} · Section ${formatSectionShortLabel(g.name, g.code, 'A')}`,
     subject: 'Daily Attendance',
     room: `Room ${101 + idx}`,
     period: 'Morning Roll Call',
@@ -706,17 +885,24 @@ function createEmptyStore(
   schoolName?: string,
   schoolCode?: string
 ): StoreState {
+  const adminRec = makeAdminRecord(initialAdmin);
+  const emptySections = makeInitialSectionConfigs([adminRec], true);
   const baseClasses = createEmptyClasses();
   const todayKey = getTodayDateKey();
   return {
+    seedVersion: CURRENT_SEED_VERSION,
     adminSetupDone: Boolean(initialAdmin?.passwordHash),
     schoolId,
     schoolName,
     schoolCode,
     factoryResetDone: true,
     allowCatalogLazySeed: false,
-    users: [makeAdminRecord(initialAdmin)],
+    users: [adminRec],
     classes: baseClasses,
+    enabledSections: emptySections,
+    timetableSlots: makeInitialTimetableSlots(),
+    bankAccounts: [],
+    feeChallans: [],
     attendanceByDate: { [todayKey]: cloneClassesForDate(baseClasses, todayKey) },
     teacherAllocations: [],
     subjectClasses: [],
@@ -744,14 +930,11 @@ function createDefaultStore(
   if (initialAdmin) {
     users[0] = makeAdminRecord(initialAdmin);
   }
-  let baseClasses = makeInitialClasses(users);
-  let allocations = makeInitialAllocations();
-  let subjectClasses = makeInitialSubjectClasses();
+  const teacherIdMap = new Map<string, string>();
 
   // For custom/additional multi-tenant schools, apply School Acronym IDs (e.g. APSSTD001, APSTCH001)
   if (schoolId && schoolId !== 'school-main' && (schoolName || schoolCode)) {
     const prefix = deriveSchoolPrefix(schoolName, schoolCode);
-    const teacherIdMap = new Map<string, string>();
     let tchSeq = 1;
     let stdSeq = 1;
     for (const u of users) {
@@ -763,22 +946,17 @@ function createDefaultStore(
         u.id = formatSchoolUserId(prefix, 'student', stdSeq++);
       }
     }
-    baseClasses = makeInitialClasses(users).map((cls) => ({
-      ...cls,
-      teacherId: teacherIdMap.get(cls.teacherId) || cls.teacherId,
-    }));
-    allocations = allocations.map((a) => ({
-      ...a,
-      teacherId: teacherIdMap.get(a.teacherId) || a.teacherId,
-    }));
-    subjectClasses = subjectClasses.map((s) => ({
-      ...s,
-      teacherId: teacherIdMap.get(s.teacherId) || s.teacherId,
-    }));
   }
 
+  const enabledSections = makeInitialSectionConfigs(users, false);
+  const baseClasses = makeInitialClasses(users, enabledSections);
+  const allocations = makeInitialAllocations(users);
+  const timetableSlots = makeInitialTimetableSlots(teacherIdMap);
+  const subjectClasses = deriveSubjectClassesFromTimetable(timetableSlots);
   const todayKey = getTodayDateKey();
+
   return {
+    seedVersion: CURRENT_SEED_VERSION,
     adminSetupDone: Boolean(initialAdmin?.passwordHash),
     schoolId,
     schoolName,
@@ -787,6 +965,10 @@ function createDefaultStore(
     allowCatalogLazySeed: true,
     users,
     classes: baseClasses,
+    enabledSections,
+    timetableSlots,
+    bankAccounts: [],
+    feeChallans: [],
     attendanceByDate: buildSeededHistoricalAttendance(baseClasses, todayKey),
     teacherAllocations: allocations,
     subjectClasses,
@@ -824,186 +1006,162 @@ export class MarkItStore {
       try {
         const parsed = JSON.parse(raw) as Partial<StoreState>;
         const todayKey = getTodayDateKey();
+        const isPrimaryOrUnversioned = parsed.seedVersion !== CURRENT_SEED_VERSION;
         const isResetOrFresh =
           Boolean(parsed.factoryResetDone) || parsed.allowCatalogLazySeed === false;
 
-        const loadedUsers =
-          Array.isArray(parsed.users) && parsed.users.length > 0
-            ? parsed.users
-            : isResetOrFresh
-            ? [makeAdminRecord(options.initialAdmin)]
-            : makeInitialUsers();
-        let upgraded = false;
-
-        if (!isResetOrFresh) {
-          // Ensure all 13 faculty profiles exist and upgrade generic names to formal Pakistani names
-          for (const fac of PAKISTANI_FACULTY_PROFILES) {
-            const existingFac = loadedUsers.find((u) => u.id.toLowerCase() === fac.id.toLowerCase());
-            if (!existingFac) {
-              loadedUsers.push({
-                id: fac.id,
-                role: 'teacher',
-                name: fac.name,
-                className: 'Faculty',
-                sectionCode: fac.gradeCode,
-                subject: fac.subject,
-                subjectDetails: fac.subjectDetails,
-                bio: fac.bio,
-                passwordHash: getDefaultPrehash(),
-                visiblePassword: DEFAULT_RELATIVE_PASSWORD,
-                isActive: true,
-              });
-              upgraded = true;
-            } else {
-              if (/^Faculty Member \d+$/i.test(existingFac.name)) {
-                existingFac.name = fac.name;
-                upgraded = true;
-              }
-              if (!existingFac.bio) {
-                existingFac.bio = fac.bio;
-                upgraded = true;
-              }
-              if (!existingFac.subjectDetails) {
-                existingFac.subjectDetails = fac.subjectDetails;
-                upgraded = true;
-              }
-              if (existingFac.isActive === undefined) {
-                existingFac.isActive = true;
-                upgraded = true;
-              }
-            }
-          }
-        }
-
-        const needsPwdSync = !parsed.migratedAcademy123;
-        if (needsPwdSync) upgraded = true;
-        loadedUsers.forEach((u) => {
-          if (u.role !== 'admin' && !u.passwordHash) {
-            u.passwordHash = getDefaultPrehash();
-            u.visiblePassword = DEFAULT_RELATIVE_PASSWORD;
-            upgraded = true;
-          } else if (u.role !== 'admin' && !u.visiblePassword) {
-            u.visiblePassword = DEFAULT_RELATIVE_PASSWORD;
-            u.passwordHash = getDefaultPrehash();
-            upgraded = true;
-          } else if (
-            needsPwdSync &&
-            u.role !== 'admin' &&
-            u.visiblePassword === DEFAULT_RELATIVE_PASSWORD
-          ) {
-            u.passwordHash = getDefaultPrehash();
-          }
-          if (u.role === 'student') {
-            const match = /^Std(\d+)$/i.exec(u.id);
-            if (match && /^Student \d+$/i.test(u.name)) {
-              u.name = formalStudentNameForNumber(parseInt(match[1], 10));
-              upgraded = true;
-            }
-            if (u.isActive === undefined && match) {
-              const num = parseInt(match[1], 10);
-              const ge = getGradeEntryForStudentNumber(num);
-              const off = ((num - ge.rangeStart) % 100) + 1;
-              u.isActive = off <= 12;
-              upgraded = true;
-            }
-          }
-        });
-
-        const baseClasses =
-          Array.isArray(parsed.classes) && parsed.classes.length > 0
-            ? parsed.classes
-            : isResetOrFresh
-            ? createEmptyClasses()
-            : makeInitialClasses(loadedUsers);
-        const rawAttendanceByDate =
-          parsed.attendanceByDate && typeof parsed.attendanceByDate === 'object'
-            ? parsed.attendanceByDate
-            : { [todayKey]: cloneClassesForDate(baseClasses, todayKey) };
-
-        // If store only has 1 day (today), backfill earlier months of current year ONLY for demo campuses
-        const attendanceByDate =
-          !isResetOrFresh && Object.keys(rawAttendanceByDate).length <= 1
+        // When upgrading from pre-v3 schema on primary demo school, perform clean present-date reset preserving Admin login/logo
+        if (isPrimaryOrUnversioned && !isResetOrFresh && (!options.schoolId || options.schoolId === 'school-main')) {
+          const prevAdmin = Array.isArray(parsed.users)
+            ? parsed.users.find((u) => u.role === 'admin')
+            : undefined;
+          const preservedAdmin: InitialAdminConfig | undefined = prevAdmin
             ? {
-                ...buildSeededHistoricalAttendance(baseClasses, todayKey),
-                ...rawAttendanceByDate,
+                adminId: prevAdmin.id,
+                principalName: prevAdmin.name,
+                passwordHash: prevAdmin.passwordHash,
               }
-            : rawAttendanceByDate;
+            : options.initialAdmin;
+          this.state = createDefaultStore(
+            preservedAdmin,
+            options.schoolId || parsed.schoolId,
+            options.schoolName || parsed.schoolName,
+            options.schoolCode || parsed.schoolCode
+          );
+          if (parsed.schoolLogo) this.state.schoolLogo = parsed.schoolLogo;
+          this.save();
+        } else {
+          const loadedUsers =
+            Array.isArray(parsed.users) && parsed.users.length > 0
+              ? parsed.users
+              : isResetOrFresh
+              ? [makeAdminRecord(options.initialAdmin)]
+              : makeInitialUsers();
+          let upgraded = parsed.seedVersion !== CURRENT_SEED_VERSION;
 
-        const subjectClasses = isResetOrFresh
-          ? Array.isArray(parsed.subjectClasses)
-            ? parsed.subjectClasses
-            : []
-          : Array.isArray(parsed.subjectClasses) && parsed.subjectClasses.length > 0
-          ? parsed.subjectClasses
-          : makeInitialSubjectClasses();
-
-        this.state = {
-          adminSetupDone: Boolean(parsed.adminSetupDone),
-          schoolId: parsed.schoolId || options.schoolId,
-          schoolName: options.schoolName || parsed.schoolName,
-          schoolCode: options.schoolCode || parsed.schoolCode,
-          factoryResetDone: Boolean(parsed.factoryResetDone),
-          allowCatalogLazySeed:
-            parsed.allowCatalogLazySeed !== undefined
-              ? Boolean(parsed.allowCatalogLazySeed)
-              : !parsed.factoryResetDone,
-          users: loadedUsers,
-          classes: baseClasses,
-          attendanceByDate,
-          teacherAllocations: isResetOrFresh
-            ? Array.isArray(parsed.teacherAllocations)
-              ? parsed.teacherAllocations
-              : []
-            : Array.isArray(parsed.teacherAllocations) && parsed.teacherAllocations.length > 0
-            ? parsed.teacherAllocations
-            : makeInitialAllocations(),
-          subjectClasses,
-          leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
-          auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : [],
-          watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
-          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-          passwordResetRequests: Array.isArray(parsed.passwordResetRequests)
-            ? parsed.passwordResetRequests
-            : [],
-          sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
-          deviceBindings:
-            parsed.deviceBindings && typeof parsed.deviceBindings === 'object'
-              ? parsed.deviceBindings
-              : {},
-          pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
-          vapidKeys: parsed.vapidKeys,
-          annualLeaveLimit:
-            typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
-              ? parsed.annualLeaveLimit
-              : DEFAULT_ANNUAL_LEAVE_LIMIT,
-          broadcastSentAt: parsed.broadcastSentAt ?? null,
-          bulkPasswordOverrides:
-            parsed.bulkPasswordOverrides && typeof parsed.bulkPasswordOverrides === 'object'
-              ? parsed.bulkPasswordOverrides
-              : undefined,
-          migratedAcademy123: true,
-        };
-
-        if (!isResetOrFresh && (!this.state.schoolId || this.state.schoolId === 'school-main')) {
-          // Ensure all 13 teachers appear in teacherAllocations
-          for (const fac of PAKISTANI_FACULTY_PROFILES) {
-            if (!this.state.teacherAllocations.some((t) => t.teacherId.toLowerCase() === fac.id.toLowerCase())) {
-              this.state.teacherAllocations.push({
-                teacherId: fac.id,
-                name: fac.name,
-                initials: initialsOf(fac.name),
-                subject: fac.subject,
-                wing: 'Class Incharge',
-                assignedSectionCodes: [],
-              });
-              upgraded = true;
+          if (!isResetOrFresh) {
+            for (const fac of PAKISTANI_FACULTY_PROFILES) {
+              const existingFac = loadedUsers.find((u) => u.id.toLowerCase() === fac.id.toLowerCase());
+              if (!existingFac) {
+                loadedUsers.push({
+                  id: fac.id,
+                  role: 'teacher',
+                  name: fac.name,
+                  className: 'Faculty',
+                  sectionCode: fac.gradeCode,
+                  subject: fac.subject,
+                  subjectDetails: fac.subjectDetails,
+                  bio: fac.bio,
+                  passwordHash: getDefaultPrehash(),
+                  visiblePassword: DEFAULT_RELATIVE_PASSWORD,
+                  isActive: true,
+                });
+                upgraded = true;
+              }
             }
           }
-        }
 
-        if (upgraded) {
-          GRADE_CATALOG.forEach((g) => this.syncClassRosterForGrade(g.name));
-          this.save();
+          loadedUsers.forEach((u) => {
+            if (u.role !== 'admin' && !u.passwordHash) {
+              u.passwordHash = getDefaultPrehash();
+              u.visiblePassword = DEFAULT_RELATIVE_PASSWORD;
+              upgraded = true;
+            }
+            if (u.role === 'student' && !u.sectionCode) {
+              const ge = GRADE_CATALOG.find((g) => g.name === u.className) || GRADE_CATALOG[0];
+              u.sectionCode = `${ge.code}-A`;
+              upgraded = true;
+            }
+          });
+
+          const enabledSections =
+            Array.isArray(parsed.enabledSections) && parsed.enabledSections.length > 0
+              ? parsed.enabledSections
+              : makeInitialSectionConfigs(loadedUsers, isResetOrFresh);
+
+          const baseClasses =
+            Array.isArray(parsed.classes) && parsed.classes.length > 0 && parsed.seedVersion === CURRENT_SEED_VERSION
+              ? parsed.classes
+              : isResetOrFresh
+              ? createEmptyClasses()
+              : makeInitialClasses(loadedUsers, enabledSections);
+
+          const rawAttendanceByDate =
+            parsed.attendanceByDate && typeof parsed.attendanceByDate === 'object'
+              ? parsed.attendanceByDate
+              : { [todayKey]: cloneClassesForDate(baseClasses, todayKey) };
+
+          const timetableSlots =
+            Array.isArray(parsed.timetableSlots) && parsed.timetableSlots.length > 0
+              ? parsed.timetableSlots
+              : makeInitialTimetableSlots();
+
+          const subjectClasses =
+            Array.isArray(parsed.subjectClasses) && parsed.subjectClasses.length > 0
+              ? parsed.subjectClasses
+              : deriveSubjectClassesFromTimetable(timetableSlots);
+
+          this.state = {
+            seedVersion: CURRENT_SEED_VERSION,
+            adminSetupDone: Boolean(parsed.adminSetupDone),
+            schoolId: parsed.schoolId || options.schoolId,
+            schoolName: options.schoolName || parsed.schoolName,
+            schoolCode: options.schoolCode || parsed.schoolCode,
+            schoolLogo: parsed.schoolLogo,
+            factoryResetDone: Boolean(parsed.factoryResetDone),
+            allowCatalogLazySeed:
+              parsed.allowCatalogLazySeed !== undefined
+                ? Boolean(parsed.allowCatalogLazySeed)
+                : !parsed.factoryResetDone,
+            users: loadedUsers,
+            classes: baseClasses,
+            enabledSections,
+            timetableSlots,
+            bankAccounts: Array.isArray(parsed.bankAccounts) ? parsed.bankAccounts : [],
+            feeChallans: Array.isArray(parsed.feeChallans) ? parsed.feeChallans : [],
+            attendanceByDate: rawAttendanceByDate,
+            teacherAllocations: isResetOrFresh
+              ? Array.isArray(parsed.teacherAllocations)
+                ? parsed.teacherAllocations
+                : []
+              : Array.isArray(parsed.teacherAllocations) && parsed.teacherAllocations.length > 0
+              ? parsed.teacherAllocations
+              : makeInitialAllocations(loadedUsers),
+            subjectClasses,
+            leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
+            auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : [],
+            watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
+            notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+            passwordResetRequests: Array.isArray(parsed.passwordResetRequests)
+              ? parsed.passwordResetRequests
+              : [],
+            sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
+            deviceBindings:
+              parsed.deviceBindings && typeof parsed.deviceBindings === 'object'
+                ? parsed.deviceBindings
+                : {},
+            pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
+            vapidKeys: parsed.vapidKeys,
+            annualLeaveLimit:
+              typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
+                ? parsed.annualLeaveLimit
+                : DEFAULT_ANNUAL_LEAVE_LIMIT,
+            broadcastSentAt: parsed.broadcastSentAt ?? null,
+            bulkPasswordOverrides:
+              parsed.bulkPasswordOverrides && typeof parsed.bulkPasswordOverrides === 'object'
+                ? parsed.bulkPasswordOverrides
+                : undefined,
+            migratedAcademy123: true,
+          };
+
+          if (this.enforceOneTeacherOneClassInvariant()) {
+            upgraded = true;
+          }
+
+          if (upgraded) {
+            GRADE_CATALOG.forEach((g) => this.syncClassRosterForGrade(g.name));
+            this.save();
+          }
         }
       } catch {
         this.state =
@@ -1316,6 +1474,8 @@ export class MarkItStore {
       guardianContact: u.guardianContact,
       hasPassword: Boolean(u.passwordHash),
       isActive: u.isActive !== false,
+      feePortalLocked: Boolean(u.feePortalLocked),
+      feeLockReason: u.feeLockReason,
       assignedPassword: includePassword
         ? u.visiblePassword || (u.passwordHash ? 'Custom (set by user)' : DEFAULT_RELATIVE_PASSWORD)
         : undefined,
@@ -1536,7 +1696,18 @@ export class MarkItStore {
   public getClassesForDate(dateKey?: string): ClassSection[] {
     const key = this.sanitizeDateKey(dateKey);
     if (!this.state.attendanceByDate[key]) {
-      this.state.attendanceByDate[key] = cloneClassesForDate(this.state.classes, key);
+      const cloned = cloneClassesForDate(this.state.classes, key);
+      for (const cls of cloned) {
+        for (const stu of cls.students) {
+          const approved = this.isDateApprovedLeaveForStudent(stu.id, key);
+          if (approved) {
+            stu.status = 'L';
+            stu.remark = 'Approved Leave';
+            stu.leaveReason = approved.reason;
+          }
+        }
+      }
+      this.state.attendanceByDate[key] = cloned;
       this.save();
     }
     return this.state.attendanceByDate[key];
@@ -1617,19 +1788,18 @@ export class MarkItStore {
   private computeClassIncharges(
     indexMaps?: { byIdLower: Map<string, StoredUserRecord>; activeCountByGrade: Map<string, number> }
   ): ClassInchargeAssignment[] {
-    const { byIdLower, activeCountByGrade } = indexMaps || this.buildUserIndexMaps();
-    return GRADE_CATALOG.map((g) => {
-      const cls = this.state.classes.find((c) => c.code === g.code || c.gradeLabel === g.name);
-      const teacher = cls && cls.teacherId ? byIdLower.get(cls.teacherId.toLowerCase()) : undefined;
-      const teacherId = teacher?.id || cls?.teacherId || '';
-      const teacherName = teacher?.name || (teacherId ? cls?.teacherName : '') || 'Unassigned';
+    const { byIdLower } = indexMaps || this.buildUserIndexMaps();
+    return this.state.classes.map((cls) => {
+      const teacher = cls.teacherId ? byIdLower.get(cls.teacherId.toLowerCase()) : undefined;
+      const teacherId = teacher?.id || cls.teacherId || '';
+      const teacherName = teacher?.name || (teacherId ? cls.teacherName : '') || 'Unassigned';
       return {
-        gradeCode: g.code,
-        gradeName: g.name,
+        gradeCode: cls.code,
+        gradeName: cls.sectionLabel || cls.gradeLabel,
         teacherId,
         teacherName,
         teacherInitials: teacherId ? initialsOf(teacherName) : '--',
-        totalStudents: activeCountByGrade.get(g.name) ?? 0,
+        totalStudents: cls.students.length,
       };
     });
   }
@@ -1720,13 +1890,13 @@ export class MarkItStore {
 
       const stu = cls.students.find((s) => s.id.toLowerCase() === user.id.toLowerCase());
       const approvedLeave = this.isDateApprovedLeaveForStudent(user.id, dKey);
-      const isAutoPresentFromLeave =
-        Boolean(approvedLeave) || stu?.remark === 'Present (Leave Approved)';
+      const isApprovedLeaveMark =
+        Boolean(approvedLeave) || stu?.remark === 'Approved Leave';
 
-      if (cls.status !== 'marked' && !isAutoPresentFromLeave) continue;
+      if (cls.status !== 'marked' && !isApprovedLeaveMark) continue;
 
-      const effectiveStatus: AttendanceStatus = isAutoPresentFromLeave
-        ? 'P'
+      const effectiveStatus: AttendanceStatus = isApprovedLeaveMark
+        ? 'L'
         : stu?.status ?? 'P';
 
       if (effectiveStatus === 'P') presentDays++;
@@ -1753,8 +1923,8 @@ export class MarkItStore {
             : effectiveStatus === 'A'
             ? 'Absent'
             : 'Leave',
-        note: isAutoPresentFromLeave
-          ? 'Present (Approved Leave)'
+        note: isApprovedLeaveMark
+          ? 'Approved Leave'
           : stu?.leaveReason || stu?.remark,
       });
     }
@@ -1879,12 +2049,12 @@ export class MarkItStore {
           const hasApprovedLeave = Boolean(
             approvedList?.some((lr) => dKey >= lr.fromDate && dKey <= lr.toDate)
           );
-          const isAutoPresentFromLeave =
-            hasApprovedLeave || stu.remark === 'Present (Leave Approved)';
+          const isApprovedLeaveMark =
+            hasApprovedLeave || stu.remark === 'Approved Leave';
 
-          if (cls.status !== 'marked' && !isAutoPresentFromLeave) continue;
+          if (cls.status !== 'marked' && !isApprovedLeaveMark) continue;
 
-          const effectiveStatus: AttendanceStatus = isAutoPresentFromLeave ? 'P' : stu.status;
+          const effectiveStatus: AttendanceStatus = isApprovedLeaveMark ? 'L' : stu.status;
           if (effectiveStatus === 'P') {
             acc.presentDays++;
             acc.monthPresent[mIdx]++;
@@ -1911,8 +2081,8 @@ export class MarkItStore {
                   : effectiveStatus === 'A'
                   ? 'Absent'
                   : 'Leave',
-              note: isAutoPresentFromLeave
-                ? 'Present (Approved Leave)'
+              note: isApprovedLeaveMark
+                ? 'Approved Leave'
                 : stu.leaveReason || stu.remark,
             });
           }
@@ -2086,6 +2256,47 @@ export class MarkItStore {
     };
   }
 
+  private enrichSectionsWithCounts(indexMaps?: { byIdLower: Map<string, StoredUserRecord> }): ClassSectionConfig[] {
+    const { byIdLower } = indexMaps || this.buildUserIndexMaps();
+    const configs = this.state.enabledSections || [];
+    const activeStudentsBySec = new Map<string, number>();
+    for (const u of this.state.users) {
+      if (u.role === 'student' && u.isActive !== false) {
+        const key = (u.sectionCode || '').toUpperCase();
+        activeStudentsBySec.set(key, (activeStudentsBySec.get(key) || 0) + 1);
+      }
+    }
+    return configs.map((cfg) => {
+      const teacher = cfg.teacherId ? byIdLower.get(cfg.teacherId.toLowerCase()) : undefined;
+      return {
+        ...cfg,
+        teacherName: teacher?.name || (cfg.teacherId ? cfg.teacherName || cfg.teacherId : 'Unassigned'),
+        enrolledCount: activeStudentsBySec.get(cfg.code.toUpperCase()) || 0,
+      };
+    });
+  }
+
+  private enrichTimetableSlots(indexMaps?: { byIdLower: Map<string, StoredUserRecord> }): TimetableSlot[] {
+    const { byIdLower } = indexMaps || this.buildUserIndexMaps();
+    return (this.state.timetableSlots || []).map((slot) => {
+      if (slot.isBreak) return slot;
+      const teacher = slot.teacherId ? byIdLower.get(slot.teacherId.toLowerCase()) : undefined;
+      return {
+        ...slot,
+        teacherName: teacher?.name || slot.teacherName || slot.teacherId,
+      };
+    });
+  }
+
+  public getBankAccounts(onlyActive = false): SchoolBankAccount[] {
+    const list = this.state.bankAccounts || [];
+    return onlyActive ? list.filter((b) => b.isActive) : list;
+  }
+
+  public getSchoolLogo(): string | undefined {
+    return this.state.schoolLogo;
+  }
+
   public getWorkspaceForUser(
     user: StoredUserRecord,
     dateKeyInput?: string,
@@ -2114,6 +2325,9 @@ export class MarkItStore {
     });
 
     const indexMaps = this.buildUserIndexMaps();
+    const allTimetable = this.enrichTimetableSlots(indexMaps);
+    const allSections = this.enrichSectionsWithCounts(indexMaps);
+    const allChallans = this.syncOverdueStatusesOnChallans(this.state.feeChallans || []);
 
     if (user.role === 'admin') {
       return {
@@ -2124,6 +2338,12 @@ export class MarkItStore {
         yearAnalytics: options?.includeYearAnalytics === false ? null : this.getYearAnalytics(yearInput),
         classes: dayClasses,
         classIncharges: this.computeClassIncharges(indexMaps),
+        enabledSections: allSections,
+        timetableSlots: allTimetable,
+        bankAccounts: this.getBankAccounts(false),
+        feeChallans: allChallans,
+        schoolLogo: this.state.schoolLogo,
+        platformLaunchDate: PLATFORM_LAUNCH_DATE,
         subjectClasses: this.computeEnrichedSubjectClasses(undefined, indexMaps),
         teacherAllocations: this.state.teacherAllocations,
         leaveRequests: enrichedLeaves,
@@ -2139,10 +2359,10 @@ export class MarkItStore {
     }
 
     if (user.role === 'teacher') {
-      // Day-wise attendance classes ONLY for grades where this teacher is Class Incharge
-      const visibleClasses = dayClasses.filter(
-        (c) => c.teacherId.toLowerCase() === user.id.toLowerCase()
-      );
+      // Strictly at most 1 attendance class for this teacher
+      const visibleClasses = dayClasses
+        .filter((c) => c.teacherId.toLowerCase() === user.id.toLowerCase())
+        .slice(0, 1);
       const myGrades = new Set(visibleClasses.map((c) => c.gradeLabel));
       const teacherLeaves = enrichedLeaves.filter(
         (l) => myGrades.size === 0 || myGrades.has(l.gradeSection)
@@ -2150,6 +2370,9 @@ export class MarkItStore {
       const mySubjectClasses = this.computeEnrichedSubjectClasses(
         (sc) => sc.teacherId.toLowerCase() === user.id.toLowerCase(),
         indexMaps
+      );
+      const myTimetable = allTimetable.filter(
+        (slot) => slot.isBreak || slot.teacherId.toLowerCase() === user.id.toLowerCase()
       );
       const alloc = this.state.teacherAllocations.find(
         (t) => t.teacherId.toLowerCase() === user.id.toLowerCase()
@@ -2161,6 +2384,12 @@ export class MarkItStore {
         annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
         classes: visibleClasses,
         classIncharges: this.computeClassIncharges(indexMaps),
+        enabledSections: allSections,
+        timetableSlots: myTimetable,
+        bankAccounts: [],
+        feeChallans: [],
+        schoolLogo: this.state.schoolLogo,
+        platformLaunchDate: PLATFORM_LAUNCH_DATE,
         subjectClasses: mySubjectClasses,
         teacherAllocations: alloc ? [alloc] : [],
         leaveRequests: teacherLeaves,
@@ -2175,13 +2404,21 @@ export class MarkItStore {
       };
     }
 
-    // Student role: own per-day attendance + graphs + annual leave quota + class subjects
+    // Student role: own section attendance + class timetable + school active banks + student fee challans
     const myLeaveRequests = enrichedLeaves.filter(
       (l) => l.studentId.toLowerCase() === user.id.toLowerCase()
     );
-    const myClasses = dayClasses.filter((c) => c.gradeLabel === user.className);
+    const myClasses = dayClasses.filter(
+      (c) =>
+        c.code.toLowerCase() === (user.sectionCode || '').toLowerCase() ||
+        c.gradeLabel === user.className
+    );
     const mySubjectClasses = this.computeEnrichedSubjectClasses(
       (sc) => sc.className === user.className
+    );
+    const myTimetable = allTimetable.filter((slot) => slot.className === user.className);
+    const myChallans = allChallans.filter(
+      (ch) => ch.studentId.toLowerCase() === user.id.toLowerCase()
     );
     const { studentRecentDays, studentSubjects, studentYearSummary, studentLeaveQuota } =
       this.computeStudentHistory(user);
@@ -2196,6 +2433,12 @@ export class MarkItStore {
       studentLeaveQuota,
       classes: myClasses,
       classIncharges: [],
+      enabledSections: allSections.filter((s) => s.gradeName === user.className && s.active),
+      timetableSlots: myTimetable,
+      bankAccounts: this.getBankAccounts(true),
+      feeChallans: myChallans,
+      schoolLogo: this.state.schoolLogo,
+      platformLaunchDate: PLATFORM_LAUNCH_DATE,
       subjectClasses: mySubjectClasses,
       teacherAllocations: [],
       leaveRequests: myLeaveRequests,
@@ -2223,42 +2466,121 @@ export class MarkItStore {
     return record;
   }
 
-  public assignClassIncharge(gradeCode: string, teacherId: string, actorId: string) {
-    const grade = GRADE_CATALOG.find(
-      (g) => g.code.toLowerCase() === gradeCode.trim().toLowerCase() || g.name.toLowerCase() === gradeCode.trim().toLowerCase()
+  /**
+   * Enforces strictly at most ONE attendance class per teacher across classes & enabledSections.
+   */
+  private enforceOneTeacherOneClassInvariant(): boolean {
+    let changed = false;
+    const claimedTeachers = new Set<string>();
+    const byTeacherMap = new Map<string, string>();
+
+    for (const cls of this.state.classes) {
+      const tid = (cls.teacherId || '').trim();
+      if (!tid) continue;
+      const lower = tid.toLowerCase();
+      if (claimedTeachers.has(lower)) {
+        cls.teacherId = '';
+        cls.teacherName = 'Unassigned';
+        cls.teacherCode = 'UNASSIGNED';
+        changed = true;
+      } else {
+        claimedTeachers.add(lower);
+        byTeacherMap.set(lower, cls.code);
+      }
+    }
+
+    if (Array.isArray(this.state.enabledSections)) {
+      for (const cfg of this.state.enabledSections) {
+        const matchCls = this.state.classes.find((c) => c.code.toLowerCase() === cfg.code.toLowerCase());
+        if (matchCls) {
+          if (cfg.teacherId !== matchCls.teacherId) {
+            cfg.teacherId = matchCls.teacherId;
+            cfg.teacherName = matchCls.teacherName;
+            changed = true;
+          }
+        } else if (cfg.teacherId) {
+          cfg.teacherId = '';
+          cfg.teacherName = 'Unassigned';
+          changed = true;
+        }
+      }
+    }
+
+    for (const alloc of this.state.teacherAllocations) {
+      const heldCode = byTeacherMap.get(alloc.teacherId.toLowerCase());
+      const expected = heldCode ? [heldCode] : [];
+      if (JSON.stringify(alloc.assignedSectionCodes) !== JSON.stringify(expected)) {
+        alloc.assignedSectionCodes = expected;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  public assignClassIncharge(sectionOrGradeCode: string, teacherId: string, actorId: string) {
+    const cleanTarget = sectionOrGradeCode.trim().toLowerCase();
+    const targetCls = this.state.classes.find(
+      (c) =>
+        c.code.toLowerCase() === cleanTarget ||
+        (c.gradeCode || '').toLowerCase() === cleanTarget ||
+        c.gradeLabel.toLowerCase() === cleanTarget
     );
     const teacher = this.state.users.find(
       (u) => u.role === 'teacher' && u.id.toLowerCase() === teacherId.trim().toLowerCase()
     );
-    if (!grade || !teacher) return null;
+    if (!targetCls || !teacher) return null;
 
-    const applyIncharge = (list: ClassSection[]) => {
+    const teacherLower = teacher.id.toLowerCase();
+    const targetCodeLower = targetCls.code.toLowerCase();
+
+    // Enforce 1 teacher = max 1 class: vacate teacher from any previously held class first
+    const clearAndAssign = (list: ClassSection[]) => {
       list.forEach((cls) => {
-        if (cls.code === grade.code || cls.gradeLabel === grade.name) {
+        if (cls.code.toLowerCase() === targetCodeLower) {
           cls.teacherId = teacher.id;
           cls.teacherName = teacher.name;
           cls.teacherCode = `FAC-${teacher.id.replace(/\D/g, '') || '01'}`;
           cls.newlyAssigned = true;
+        } else if (cls.teacherId.toLowerCase() === teacherLower) {
+          cls.teacherId = '';
+          cls.teacherName = 'Unassigned';
+          cls.teacherCode = 'UNASSIGNED';
         }
       });
     };
-    applyIncharge(this.state.classes);
-    Object.values(this.state.attendanceByDate).forEach(applyIncharge);
 
-    // Sync teacherAllocations with actual incharge classes
+    clearAndAssign(this.state.classes);
+    Object.values(this.state.attendanceByDate).forEach(clearAndAssign);
+
+    if (Array.isArray(this.state.enabledSections)) {
+      this.state.enabledSections.forEach((cfg) => {
+        if (cfg.code.toLowerCase() === targetCodeLower) {
+          cfg.teacherId = teacher.id;
+          cfg.teacherName = teacher.name;
+        } else if (cfg.teacherId.toLowerCase() === teacherLower) {
+          cfg.teacherId = '';
+          cfg.teacherName = 'Unassigned';
+        }
+      });
+    }
+
     this.state.teacherAllocations.forEach((alloc) => {
       alloc.assignedSectionCodes = this.state.classes
         .filter((c) => c.teacherId.toLowerCase() === alloc.teacherId.toLowerCase())
         .map((c) => c.code);
     });
 
+    const grade = GRADE_CATALOG.find(
+      (g) => g.code.toLowerCase() === (targetCls.gradeCode || '').toLowerCase() || g.name === targetCls.gradeLabel
+    ) || GRADE_CATALOG[0];
+
     this.addAudit({
       category: 'roster',
       badgeLabel: 'Incharge Assigned',
-      title: `${grade.name} Incharge → ${teacher.name}`,
-      target: `${grade.name} (${grade.code})`,
+      title: `${targetCls.sectionLabel || targetCls.gradeLabel} → ${teacher.name}`,
+      target: `${targetCls.code}`,
       actor: `Admin (${actorId})`,
-      changeSummary: `Daily attendance incharge set to ${teacher.name} (${teacher.id})`,
+      changeSummary: `Daily attendance incharge assigned (1 class limit enforced): ${teacher.name}`,
       reason: 'Class Incharge assignment updated by Admin',
     });
 
@@ -2266,14 +2588,282 @@ export class MarkItStore {
       id: `NTF-${Date.now()}-INC`,
       targetUserId: teacher.id,
       type: 'system',
-      title: `Class Incharge Assigned · ${grade.name}`,
-      message: `Admin assigned you as the Class Incharge for ${grade.name} daily attendance.`,
+      title: `Class Incharge Assigned · ${targetCls.sectionLabel}`,
+      message: `Admin assigned you as the Class Incharge for ${targetCls.sectionLabel} daily attendance.`,
       createdAt: `${formatNowTime()} · Today`,
       read: false,
     };
     this.state.notifications = [notif, ...this.state.notifications].slice(0, 500);
     this.save();
-    return { grade, teacher };
+    return { grade, section: targetCls, teacher };
+  }
+
+  public swapClassTeachers(codeA: string, codeB: string, actorId: string) {
+    const cleanA = codeA.trim().toLowerCase();
+    const cleanB = codeB.trim().toLowerCase();
+    if (!cleanA || !cleanB || cleanA === cleanB) {
+      return { error: 'Please select two different classes/sections to swap.' };
+    }
+    const findClassTarget = (key: string) =>
+      this.state.classes.find(
+        (c) =>
+          c.code.toLowerCase() === key ||
+          (c.gradeCode || '').toLowerCase() === key ||
+          c.gradeLabel.toLowerCase() === key
+      );
+    const clsA = findClassTarget(cleanA);
+    const clsB = findClassTarget(cleanB);
+    if (!clsA || !clsB || clsA.code.toLowerCase() === clsB.code.toLowerCase()) {
+      return { error: 'Please select two different valid classes or sections to swap.' };
+    }
+
+    const codeALower = clsA.code.toLowerCase();
+    const codeBLower = clsB.code.toLowerCase();
+    const teacherA = { id: clsA.teacherId, name: clsA.teacherName, code: clsA.teacherCode };
+    const teacherB = { id: clsB.teacherId, name: clsB.teacherName, code: clsB.teacherCode };
+
+    const applySwap = (list: ClassSection[]) => {
+      for (const c of list) {
+        if (c.code.toLowerCase() === codeALower) {
+          c.teacherId = teacherB.id;
+          c.teacherName = teacherB.name;
+          c.teacherCode = teacherB.code;
+          c.newlyAssigned = Boolean(teacherB.id);
+        } else if (c.code.toLowerCase() === codeBLower) {
+          c.teacherId = teacherA.id;
+          c.teacherName = teacherA.name;
+          c.teacherCode = teacherA.code;
+          c.newlyAssigned = Boolean(teacherA.id);
+        }
+      }
+    };
+    applySwap(this.state.classes);
+    Object.values(this.state.attendanceByDate).forEach(applySwap);
+
+    if (Array.isArray(this.state.enabledSections)) {
+      for (const cfg of this.state.enabledSections) {
+        if (cfg.code.toLowerCase() === codeALower) {
+          cfg.teacherId = teacherB.id;
+          cfg.teacherName = teacherB.name;
+        } else if (cfg.code.toLowerCase() === codeBLower) {
+          cfg.teacherId = teacherA.id;
+          cfg.teacherName = teacherA.name;
+        }
+      }
+    }
+
+    this.enforceOneTeacherOneClassInvariant();
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Teachers Swapped',
+      title: `Swapped ${clsA.code} ↔ ${clsB.code}`,
+      target: `${clsA.sectionLabel} ↔ ${clsB.sectionLabel}`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `${teacherA.name || 'Unassigned'} (${clsA.code}) ↔ ${teacherB.name || 'Unassigned'} (${clsB.code})`,
+      reason: 'Class Teachers swapped by Admin',
+    });
+
+    const nowText = `${formatNowTime()} · Today`;
+    if (teacherA.id) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-SWA`,
+        targetUserId: teacherA.id,
+        type: 'system',
+        title: `Class Swapped → ${clsB.sectionLabel}`,
+        message: `Admin swapped your attendance class to ${clsB.sectionLabel}.`,
+        createdAt: nowText,
+        read: false,
+      });
+    }
+    if (teacherB.id) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-SWB`,
+        targetUserId: teacherB.id,
+        type: 'system',
+        title: `Class Swapped → ${clsA.sectionLabel}`,
+        message: `Admin swapped your attendance class to ${clsA.sectionLabel}.`,
+        createdAt: nowText,
+        read: false,
+      });
+    }
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return { ok: true as const, clsA, clsB };
+  }
+
+  public toggleClassSection(
+    gradeCode: string,
+    sectionLetter: SectionLetter,
+    active: boolean,
+    actorId: string
+  ) {
+    const grade = GRADE_CATALOG.find(
+      (g) => g.code.toLowerCase() === gradeCode.trim().toLowerCase() || g.name.toLowerCase() === gradeCode.trim().toLowerCase()
+    );
+    if (!grade) return { error: 'Grade not found.' };
+    if (sectionLetter === 'A' && !active) {
+      return { error: 'Primary Section A cannot be disabled.' };
+    }
+    if (!this.state.enabledSections) {
+      this.state.enabledSections = makeInitialSectionConfigs(this.state.users, false);
+    }
+    const secCode = `${grade.code}-${sectionLetter}`;
+    let cfg = this.state.enabledSections.find((s) => s.code.toLowerCase() === secCode.toLowerCase());
+    if (!cfg) {
+      cfg = {
+        code: secCode,
+        gradeCode: grade.code,
+        gradeName: grade.name,
+        sectionLetter,
+        label: formatSectionShortLabel(grade.name, grade.code, sectionLetter),
+        maxCapacity: 100,
+        active,
+        teacherId: '',
+        teacherName: 'Unassigned',
+      };
+      this.state.enabledSections.push(cfg);
+    } else {
+      cfg.active = active;
+      if (!active) {
+        cfg.teacherId = '';
+        cfg.teacherName = 'Unassigned';
+        // Move any students in disabled section back to Section A
+        this.state.users.forEach((u) => {
+          if (u.role === 'student' && (u.sectionCode || '').toUpperCase() === secCode.toUpperCase()) {
+            u.sectionCode = `${grade.code}-A`;
+          }
+        });
+      }
+    }
+
+    this.rebuildActiveClassSectionsList();
+    this.enforceOneTeacherOneClassInvariant();
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: active ? 'Section Enabled' : 'Section Disabled',
+      title: `${grade.name} · Section ${cfg.label}`,
+      target: secCode,
+      actor: `Admin (${actorId})`,
+      changeSummary: active ? `Section ${cfg.label} enabled (Max 100 students)` : `Section ${cfg.label} disabled`,
+      reason: 'Section management updated by Admin',
+    });
+    this.save();
+    return { ok: true as const, section: cfg };
+  }
+
+  public assignStudentSection(studentId: string, sectionLetter: SectionLetter, actorId: string) {
+    const stu = this.state.users.find(
+      (u) => u.role === 'student' && u.id.toLowerCase() === studentId.trim().toLowerCase()
+    );
+    if (!stu) return { error: 'Student not found.' };
+    const grade = GRADE_CATALOG.find((g) => g.name === stu.className);
+    if (!grade) return { error: 'Student grade not found.' };
+    const targetCode = `${grade.code}-${sectionLetter}`;
+    const cfg = (this.state.enabledSections || []).find(
+      (s) => s.code.toLowerCase() === targetCode.toLowerCase()
+    );
+    if (!cfg || !cfg.active) {
+      return { error: `Please enable Section ${grade.code}-${sectionLetter} first.` };
+    }
+    const currentInSection = this.state.users.filter(
+      (u) =>
+        u.role === 'student' &&
+        u.isActive !== false &&
+        (u.sectionCode || '').toUpperCase() === targetCode.toUpperCase() &&
+        u.id.toLowerCase() !== stu.id.toLowerCase()
+    ).length;
+    if (currentInSection >= (cfg.maxCapacity || 100)) {
+      return { error: `Section ${cfg.label} has reached its 100-student limit.` };
+    }
+    stu.sectionCode = targetCode;
+    this.syncClassRosterForGrade(grade.name);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Section Changed',
+      title: `${stu.id} → Section ${cfg.label}`,
+      target: `${stu.name || stu.id} (${grade.name})`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Moved student to ${grade.name} Section ${cfg.label}`,
+      reason: 'Section updated by Admin',
+    });
+    this.save();
+    return { ok: true as const, student: this.toPublicUser(stu, true), sectionCode: targetCode };
+  }
+
+  private rebuildActiveClassSectionsList() {
+    const configs = this.state.enabledSections || makeInitialSectionConfigs(this.state.users, false);
+    const activeByGrade = new Map<string, SectionLetter[]>();
+    for (const c of configs) {
+      if (!c.active) continue;
+      const arr = activeByGrade.get(c.gradeName) || [];
+      arr.push(c.sectionLetter);
+      activeByGrade.set(c.gradeName, arr);
+    }
+    const existingBaseByCode = new Map(this.state.classes.map((c) => [c.code.toLowerCase(), c]));
+    const nextClasses: ClassSection[] = configs
+      .filter((c) => c.active)
+      .map((cfg) => {
+        const g = GRADE_CATALOG.find((x) => x.code === cfg.gradeCode) || GRADE_CATALOG[0];
+        const prev = existingBaseByCode.get(cfg.code.toLowerCase());
+        const teacher = cfg.teacherId
+          ? this.state.users.find((u) => u.role === 'teacher' && u.id.toLowerCase() === cfg.teacherId.toLowerCase())
+          : undefined;
+        const students = buildRosterForSection(
+          g.name,
+          cfg.code,
+          cfg.sectionLetter,
+          this.state.users,
+          activeByGrade.get(g.name) || ['A']
+        );
+        return {
+          ...(prev || {}),
+          id: `cls-${cfg.code.toLowerCase()}`,
+          code: cfg.code,
+          gradeCode: g.code,
+          sectionLetter: cfg.sectionLetter,
+          maxCapacity: cfg.maxCapacity || 100,
+          gradeGroup: g.index >= 10 ? 'g10' : g.index >= 9 ? 'g9' : 'g8',
+          gradeLabel: g.name,
+          sectionLabel: `${g.name} · Section ${cfg.label}`,
+          subject: 'Daily Attendance',
+          room: prev?.room || `Room ${101 + g.index}${cfg.sectionLetter === 'A' ? '' : cfg.sectionLetter}`,
+          period: 'Morning Roll Call',
+          timeRange: '08:00 – 08:30',
+          teacherId: teacher?.id || '',
+          teacherName: teacher?.name || 'Unassigned',
+          teacherCode: teacher ? `FAC-${teacher.id.replace(/\D/g, '') || '01'}` : 'UNASSIGNED',
+          totalStudents: students.length,
+          status: prev?.status || 'pending',
+          lateCount: prev?.lateCount || 0,
+          students,
+        };
+      });
+    this.state.classes = nextClasses;
+
+    // Sync active sections into today's attendance sheet without erasing already marked students
+    const todayKey = getTodayDateKey();
+    const todayList = this.state.attendanceByDate[todayKey];
+    if (todayList) {
+      const existingTodayByCode = new Map(todayList.map((c) => [c.code.toLowerCase(), c]));
+      this.state.attendanceByDate[todayKey] = nextClasses.map((base) => {
+        const prevToday = existingTodayByCode.get(base.code.toLowerCase());
+        if (!prevToday) return { ...base, dateKey: todayKey };
+        const stuStatusMap = new Map(prevToday.students.map((s) => [s.id, s]));
+        return {
+          ...base,
+          dateKey: todayKey,
+          status: prevToday.status,
+          submittedTime: prevToday.submittedTime,
+          submittedAtMs: prevToday.submittedAtMs,
+          lastSyncedAt: prevToday.lastSyncedAt,
+          students: base.students.map((s) => {
+            const p = stuStatusMap.get(s.id);
+            return p ? { ...s, status: p.status, remark: p.remark, leaveReason: p.leaveReason } : s;
+          }),
+        };
+      });
+    }
   }
 
   public createOrUpdateSubjectClass(params: {
@@ -2488,13 +3078,39 @@ export class MarkItStore {
       category: 'roster',
       badgeLabel: 'Password Reset',
       title: `Password Updated (${user.id})`,
-      target: `${user.name} (${user.id})`,
+      target: `${user.name || user.id} (${user.id})`,
       actor: `Admin (${actorId})`,
       changeSummary: `Password changed by Admin`,
       reason: 'Admin updated user password',
     });
     this.save();
     return { user: this.toPublicUser(user, true), issuedPassword };
+  }
+
+  public resetUserAccount(userId: string, actorId: string) {
+    const user = this.state.users.find((u) => u.id.toLowerCase() === userId.toLowerCase());
+    if (!user || user.role === 'admin') return null;
+    const oldName = user.name || user.id;
+    user.name = '';
+    user.nickname = undefined;
+    user.bio = undefined;
+    user.passwordHash = getDefaultPrehash();
+    user.visiblePassword = DEFAULT_RELATIVE_PASSWORD;
+    user.isActive = false;
+    user.feePortalLocked = false;
+    user.feeLockReason = undefined;
+    this.syncClassRosterForGrade(user.className);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Account Reset & Deactivated',
+      title: `Reset & Cleared (${user.id})`,
+      target: `${oldName} → Blank / Non-Active`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Previous name "${oldName}" erased, password reset to ${DEFAULT_RELATIVE_PASSWORD}, moved to Non-Active Users`,
+      reason: 'Full account reset by Admin',
+    });
+    this.save();
+    return { user: this.toPublicUser(user, true), issuedPassword: DEFAULT_RELATIVE_PASSWORD, oldName };
   }
 
   public bulkUpdatePasswords(params: {
@@ -2628,35 +3244,36 @@ export class MarkItStore {
   }
 
   private syncClassRosterForGrade(gradeName: string) {
+    const configs = this.state.enabledSections || [];
+    const activeLetters = configs
+      .filter((c) => c.gradeName === gradeName && c.active)
+      .map((c) => c.sectionLetter);
+    const activeSet: SectionLetter[] = activeLetters.length > 0 ? activeLetters : ['A'];
+
     const applyToClassList = (list: ClassSection[]) => {
-      const cls = list.find((c) => c.gradeLabel === gradeName);
-      if (!cls) return;
-      const allActive = this.state.users.filter(
-        (u) => u.role === 'student' && u.className === gradeName && u.isActive !== false
-      );
-      const rosterPool =
-        allActive.length > 0
-          ? allActive
-          : this.state.users.filter((u) => u.role === 'student' && u.className === gradeName).slice(0, 12);
-
-      cls.totalStudents = rosterPool.length;
-      const existingById = new Map(cls.students.map((s) => [s.id, s]));
-
-      cls.students = rosterPool.map((stu, idx) => {
-        const prev = existingById.get(stu.id);
-        return {
-          id: stu.id,
-          roll: String(idx + 1).padStart(2, '0'),
-          rollCode: stu.id,
-          name: stu.name,
-          nickname: stu.nickname,
-          guardianName: stu.guardianName || 'Parent / Guardian',
-          initials: initialsOf(stu.nickname || stu.name),
-          status: prev?.status ?? 'P',
-          remark: prev?.remark,
-          leaveReason: prev?.leaveReason,
-        };
-      });
+      const gradeSections = list.filter((c) => c.gradeLabel === gradeName);
+      for (const cls of gradeSections) {
+        const secLetter: SectionLetter = cls.sectionLetter || 'A';
+        const rosterPool = buildRosterForSection(
+          gradeName,
+          cls.code,
+          secLetter,
+          this.state.users,
+          activeSet
+        );
+        cls.totalStudents = rosterPool.length;
+        const existingById = new Map(cls.students.map((s) => [s.id, s]));
+        cls.students = rosterPool.map((stu, idx) => {
+          const prev = existingById.get(stu.id);
+          return {
+            ...stu,
+            roll: String(idx + 1).padStart(2, '0'),
+            status: prev?.status ?? 'P',
+            remark: prev?.remark,
+            leaveReason: prev?.leaveReason,
+          };
+        });
+      }
     };
 
     applyToClassList(this.state.classes);
@@ -2942,47 +3559,41 @@ export class MarkItStore {
       (t) => t.teacherId.toLowerCase() === teacherId.toLowerCase()
     );
     if (!alloc) return null;
-    const prevCodes = [...alloc.assignedSectionCodes];
-    alloc.assignedSectionCodes = [...sectionCodes];
-    if (alloc.pendingSlot && sectionCodes.includes(alloc.pendingSlot.code)) {
-      alloc.pendingSlot = undefined;
+    // Enforce strictly max 1 attendance class per teacher
+    const normalizedCodes = sectionCodes.filter(Boolean).slice(0, 1);
+    if (normalizedCodes.length > 0) {
+      this.assignClassIncharge(normalizedCodes[0], alloc.teacherId, actorId);
+      return (
+        this.state.teacherAllocations.find(
+          (t) => t.teacherId.toLowerCase() === teacherId.toLowerCase()
+        ) || alloc
+      );
     }
 
-    const applyRoster = (list: ClassSection[]) => {
+    const prevCodes = [...alloc.assignedSectionCodes];
+    alloc.assignedSectionCodes = [];
+    const clearRoster = (list: ClassSection[]) => {
       list.forEach((cls) => {
-        if (sectionCodes.includes(cls.code)) {
-          cls.teacherId = alloc.teacherId;
-          cls.teacherName = alloc.name;
-          cls.newlyAssigned = !prevCodes.includes(cls.code);
+        if (cls.teacherId.toLowerCase() === alloc.teacherId.toLowerCase()) {
+          cls.teacherId = '';
+          cls.teacherName = 'Unassigned';
+          cls.teacherCode = 'UNASSIGNED';
         }
       });
     };
-    applyRoster(this.state.classes);
-    Object.values(this.state.attendanceByDate).forEach(applyRoster);
+    clearRoster(this.state.classes);
+    Object.values(this.state.attendanceByDate).forEach(clearRoster);
+    this.enforceOneTeacherOneClassInvariant();
 
     this.addAudit({
       category: 'roster',
-      badgeLabel: 'Incharge Updated',
-      title: `Class Incharges Updated for ${alloc.name}`,
-      target: sectionCodes.join(', ') || 'None',
+      badgeLabel: 'Incharge Cleared',
+      title: `Class Incharge Cleared for ${alloc.name}`,
+      target: prevCodes.join(', ') || 'None',
       actor: `Admin (${actorId})`,
-      changeSummary: `${prevCodes.length} → ${sectionCodes.length} classes`,
-      fromValue: prevCodes.join(', ') || 'None',
-      toValue: sectionCodes.join(', ') || 'None',
+      changeSummary: `${prevCodes.length} → 0 classes`,
       reason: 'Incharge classes updated by Admin',
     });
-
-    const teacherNotif: UserNotification = {
-      id: `NTF-${Date.now()}-RST`,
-      targetUserId: alloc.teacherId,
-      type: 'system',
-      title: 'Class Incharge Updated',
-      message: `Admin assigned you as Class Incharge for: ${sectionCodes.join(', ') || 'None'}.`,
-      createdAt: `${formatNowTime()} · Today`,
-      read: false,
-    };
-    this.state.notifications = [teacherNotif, ...this.state.notifications].slice(0, 500);
-
     this.save();
     return alloc;
   }
@@ -2998,7 +3609,14 @@ export class MarkItStore {
       attachmentName?: string;
     }
   ): { leaveRequest: StudentLeaveRequest; quota: UserLeaveQuota; inchargeTeacherId?: string } | { error: string } {
-    const datesCovered = enumerateDateRange(req.fromDate, req.toDate);
+    const todayKey = getTodayDateKey();
+    if (!req.fromDate || req.fromDate < todayKey) {
+      return {
+        error: 'Leave requests can only be submitted for Today (Present Day) or Next Day(s) ahead.',
+      };
+    }
+    const safeToDate = !req.toDate || req.toDate < req.fromDate ? req.fromDate : req.toDate;
+    const datesCovered = enumerateDateRange(req.fromDate, safeToDate);
     const computedDays = Math.max(1, datesCovered.length);
     const year = parseInt(req.fromDate.slice(0, 4), 10) || new Date().getFullYear();
     const quota = this.getStudentLeaveQuota(student.id, year);
@@ -3009,35 +3627,45 @@ export class MarkItStore {
       };
     }
 
+    const tomorrowKey = addDaysToDateKey(todayKey, 1);
+    const dayTag =
+      req.fromDate === todayKey
+        ? 'Present Day'
+        : req.fromDate === tomorrowKey
+        ? 'Next Day'
+        : req.fromDate;
+
     const item: StudentLeaveRequest = {
       id: `LR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
       studentId: student.id,
-      studentName: student.name,
+      studentName: student.name || student.id,
       gradeSection: student.className,
       type: req.type,
       fromDate: req.fromDate,
-      toDate: req.toDate,
+      toDate: safeToDate,
       days: computedDays,
       reason: req.reason,
       attachmentName: req.attachmentName,
-      submittedAt: `Today, ${formatNowTime()}`,
+      submittedAt: `${dayTag}, ${formatNowTime()}`,
       status: 'Pending',
       annualUsedAfter: quota.usedDays + computedDays,
       annualLimit: quota.limit,
     };
     this.state.leaveRequests = [item, ...this.state.leaveRequests];
 
-    const cls = this.state.classes.find((c) => c.gradeLabel === student.className);
+    const cls =
+      this.state.classes.find((c) => c.code.toLowerCase() === (student.sectionCode || '').toLowerCase()) ||
+      this.state.classes.find((c) => c.gradeLabel === student.className);
     const inchargeTeacherId = cls?.teacherId;
 
     this.addAudit({
       category: 'leave',
       badgeLabel: 'Leave Requested',
-      secondaryBadge: `${computedDays}d`,
+      secondaryBadge: `${computedDays}d · ${dayTag}`,
       title: 'Student Leave Request',
-      target: `${student.name} (${student.id} · ${student.className})`,
-      actor: `${student.name} (Student)`,
-      changeSummary: `${req.type} Leave (${computedDays}d · ${quota.usedDays + computedDays}/${quota.limit} used this year)`,
+      target: `${student.name || student.id} (${student.id} · ${student.className})`,
+      actor: `${student.name || student.id} (Student)`,
+      changeSummary: `${req.type} Leave (${req.fromDate} · ${computedDays}d)`,
       reason: req.reason,
     });
 
@@ -3045,8 +3673,8 @@ export class MarkItStore {
       id: `NTF-${Date.now()}-LR`,
       targetUserId: 'admin',
       type: 'leave',
-      title: `Leave Request · ${student.name}`,
-      message: `${student.name} (${student.id} · ${student.className}) applied for ${req.type} leave (${req.fromDate}, ${computedDays}d).`,
+      title: `Leave Request · ${student.name || student.id}`,
+      message: `${student.name || student.id} (${student.id} · ${student.className}) applied for ${req.type} leave for ${req.fromDate} (${dayTag}, ${computedDays}d).`,
       createdAt: `${formatNowTime()} · Today`,
       read: false,
     };
@@ -3057,8 +3685,8 @@ export class MarkItStore {
         id: `NTF-${Date.now()}-LRT`,
         targetUserId: inchargeTeacherId,
         type: 'leave',
-        title: `Leave Request · ${student.name} (${student.className})`,
-        message: `${student.name} applied for ${req.type} leave (${req.fromDate}). Accept or Reject in Leave Requests.`,
+        title: `Leave Request · ${student.name || student.id} (${student.className})`,
+        message: `${student.name || student.id} applied for ${req.type} leave (${req.fromDate} · ${dayTag}). Accepting marks attendance as Leave (L).`,
         createdAt: `${formatNowTime()} · Today`,
         read: false,
       });
@@ -3097,17 +3725,15 @@ export class MarkItStore {
         if (!cls) continue;
         const stu = cls.students.find((s) => s.id.toLowerCase() === lr.studentId.toLowerCase());
         if (stu) {
-          // If teacher hasn't marked attendance yet or student wasn't Present, auto-mark Present!
-          if (cls.status !== 'marked' || stu.status !== 'P') {
-            stu.status = 'P';
-            stu.remark = 'Present (Leave Approved)';
-            stu.leaveReason = lr.reason;
-            autoMarkedCount++;
-          }
+          // Accepted Leave MUST be marked as 'L' (Leave), NOT Present!
+          stu.status = 'L';
+          stu.remark = 'Approved Leave';
+          stu.leaveReason = lr.reason;
+          autoMarkedCount++;
         }
       }
       if (autoMarkedCount > 0) {
-        lr.autoMarkedPresent = true;
+        lr.autoMarkedPresent = false;
       }
     }
 
@@ -3115,13 +3741,13 @@ export class MarkItStore {
 
     this.addAudit({
       category: 'leave',
-      badgeLabel: status === 'Approved' ? 'Leave Accepted' : status === 'Rejected' ? 'Leave Rejected' : `Leave ${status}`,
+      badgeLabel: status === 'Approved' ? 'Leave Accepted (L)' : status === 'Rejected' ? 'Leave Rejected' : `Leave ${status}`,
       title: `Leave ${status} · ${lr.studentName}`,
       target: `${lr.studentName} (${lr.studentId} · ${lr.gradeSection})`,
       actor: `${actorName} (${actorId})`,
       changeSummary:
         status === 'Approved'
-          ? `Accepted · Attendance auto-marked Present for ${lr.fromDate}${lr.toDate !== lr.fromDate ? ` → ${lr.toDate}` : ''}`
+          ? `Accepted · Attendance marked as Leave (L) for ${lr.fromDate}${lr.toDate !== lr.fromDate ? ` → ${lr.toDate}` : ''}`
           : status === 'Rejected'
           ? `Declined · Reason: ${rejectionNote}`
           : `Status → ${status}`,
@@ -3133,10 +3759,10 @@ export class MarkItStore {
       id: `NTF-${Date.now()}-LRS`,
       targetUserId: lr.studentId,
       type: 'leave',
-      title: status === 'Approved' ? 'Leave Accepted (Marked Present)' : status === 'Rejected' ? 'Leave Declined' : `Leave ${status}`,
+      title: status === 'Approved' ? 'Leave Accepted (Marked as Leave)' : status === 'Rejected' ? 'Leave Declined' : `Leave ${status}`,
       message:
         status === 'Approved'
-          ? `Your ${lr.type} leave (${lr.fromDate}) was Accepted. Attendance automatically marked Present.`
+          ? `Your ${lr.type} leave (${lr.fromDate}) was Accepted and your attendance is marked as Leave (L).`
           : status === 'Rejected'
           ? `Your ${lr.type} leave (${lr.fromDate}) was Declined. Reason: ${rejectionNote}`
           : `Your ${lr.type} leave (${lr.fromDate}) was marked ${status}.`,
@@ -3507,6 +4133,536 @@ export class MarkItStore {
     return { request: reqItem, issuedPassword: newPassword };
   }
 
+  public setSchoolLogo(logoUrl: string | null, actorId: string) {
+    const clean = logoUrl && logoUrl.trim() ? logoUrl.trim() : undefined;
+    this.state.schoolLogo = clean;
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: clean ? 'School Logo Updated' : 'School Logo Removed',
+      title: clean ? 'Custom School Logo Set' : 'Custom School Logo Reset',
+      target: this.state.schoolName || 'Campus Branding',
+      actor: `Admin (${actorId})`,
+      changeSummary: clean ? 'Visible across Admin, Teachers, Students & Invoices of this school' : 'Reverted to default emblem',
+      reason: 'School logo branding updated by Admin',
+    });
+    this.save();
+    return { schoolLogo: this.state.schoolLogo };
+  }
+
+  public upsertTimetableSlot(params: {
+    id?: string;
+    className: string;
+    sectionCode?: string;
+    periodNumber: number;
+    isBreak?: boolean;
+    subjectName: string;
+    teacherId?: string;
+    startTime: string;
+    endTime: string;
+    room?: string;
+    actorId: string;
+  }) {
+    const grade = GRADE_CATALOG.find(
+      (g) => g.name === params.className || g.code === params.className
+    );
+    if (!grade) return { error: 'Valid class is required.' };
+    if (!params.subjectName.trim()) return { error: 'Subject or slot title is required.' };
+
+    const teacher = params.teacherId
+      ? this.state.users.find(
+          (u) => u.role === 'teacher' && u.id.toLowerCase() === params.teacherId!.trim().toLowerCase()
+        )
+      : undefined;
+
+    const parseMin = (hhmm: string) => {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+      if (!m) return null;
+      return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    };
+    const startMin = parseMin(params.startTime);
+    const endMin = parseMin(params.endTime);
+    const durationMinutes =
+      startMin !== null && endMin !== null && endMin > startMin ? endMin - startMin : 40;
+
+    if (!this.state.timetableSlots) {
+      this.state.timetableSlots = makeInitialTimetableSlots();
+    }
+
+    const sectionCode = params.sectionCode?.trim() || `${grade.code}-A`;
+    let slot = params.id ? this.state.timetableSlots.find((s) => s.id === params.id) : undefined;
+    if (slot) {
+      slot.className = grade.name;
+      slot.sectionCode = sectionCode;
+      slot.periodNumber = params.isBreak ? 0 : Math.max(1, Number(params.periodNumber) || 1);
+      slot.isBreak = Boolean(params.isBreak);
+      slot.subjectName = params.subjectName.trim();
+      slot.teacherId = params.isBreak ? '' : teacher?.id || slot.teacherId;
+      slot.teacherName = params.isBreak ? 'All Staff Duty' : teacher?.name;
+      slot.startTime = params.startTime.trim();
+      slot.endTime = params.endTime.trim();
+      slot.durationMinutes = durationMinutes;
+      slot.room = params.room?.trim() || slot.room;
+    } else {
+      slot = {
+        id: `TT-${grade.code}-${Date.now().toString(36).slice(-4).toUpperCase()}`,
+        className: grade.name,
+        sectionCode,
+        periodNumber: params.isBreak ? 0 : Math.max(1, Number(params.periodNumber) || 1),
+        isBreak: Boolean(params.isBreak),
+        subjectName: params.subjectName.trim(),
+        teacherId: params.isBreak ? '' : teacher?.id || '',
+        teacherName: params.isBreak ? 'All Staff Duty' : teacher?.name,
+        startTime: params.startTime.trim(),
+        endTime: params.endTime.trim(),
+        durationMinutes,
+        room: params.room?.trim() || `Room ${101 + grade.index}`,
+      };
+      this.state.timetableSlots.push(slot);
+    }
+
+    this.state.timetableSlots.sort((a, b) => a.startTime.localeCompare(b.startTime));
+    this.state.subjectClasses = deriveSubjectClassesFromTimetable(this.state.timetableSlots);
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Timetable Updated',
+      title: `${grade.name} · ${slot.subjectName}`,
+      target: `${slot.startTime} – ${slot.endTime} (${slot.durationMinutes}m)`,
+      actor: `Admin (${params.actorId})`,
+      changeSummary: `Updated timetable slot (${slot.isBreak ? 'Break' : `Period ${slot.periodNumber}`})`,
+      reason: 'Timetable updated by Admin',
+    });
+    this.save();
+    return { slot };
+  }
+
+  public deleteTimetableSlot(slotId: string, actorId: string) {
+    if (!this.state.timetableSlots) return false;
+    const idx = this.state.timetableSlots.findIndex((s) => s.id === slotId);
+    if (idx === -1) return false;
+    const [removed] = this.state.timetableSlots.splice(idx, 1);
+    this.state.subjectClasses = deriveSubjectClassesFromTimetable(this.state.timetableSlots);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Timetable Slot Deleted',
+      title: `Removed ${removed.subjectName}`,
+      target: `${removed.className} (${removed.startTime} – ${removed.endTime})`,
+      actor: `Admin (${actorId})`,
+      changeSummary: 'Period slot removed from class timetable',
+      reason: 'Timetable updated by Admin',
+    });
+    this.save();
+    return true;
+  }
+
+  public upsertBankAccount(params: {
+    id?: string;
+    provider: BankProvider;
+    bankName: string;
+    accountTitle: string;
+    accountNumber: string;
+    iban?: string;
+    branchCode?: string;
+    isActive?: boolean;
+    actorId: string;
+  }) {
+    if (!this.state.bankAccounts) this.state.bankAccounts = [];
+    const cleanTitle = params.accountTitle.trim();
+    const cleanNumber = params.accountNumber.trim();
+    const cleanBank = params.bankName.trim();
+    if (!cleanTitle || !cleanNumber || !cleanBank) {
+      return { error: 'Bank name, account title, and account number are required.' };
+    }
+    let rec = params.id ? this.state.bankAccounts.find((b) => b.id === params.id) : undefined;
+    if (rec) {
+      rec.provider = params.provider;
+      rec.bankName = cleanBank;
+      rec.accountTitle = cleanTitle;
+      rec.accountNumber = cleanNumber;
+      rec.iban = params.iban?.trim() || undefined;
+      rec.branchCode = params.branchCode?.trim() || undefined;
+      rec.isActive = params.isActive !== undefined ? params.isActive : rec.isActive;
+    } else {
+      rec = {
+        id: `BNK-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        provider: params.provider,
+        bankName: cleanBank,
+        accountTitle: cleanTitle,
+        accountNumber: cleanNumber,
+        iban: params.iban?.trim() || undefined,
+        branchCode: params.branchCode?.trim() || undefined,
+        isActive: params.isActive !== undefined ? params.isActive : true,
+      };
+      this.state.bankAccounts.push(rec);
+    }
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Fee Bank Updated',
+      title: `${rec.bankName} · ${rec.accountTitle}`,
+      target: rec.accountNumber,
+      actor: `Admin (${params.actorId})`,
+      changeSummary: `${rec.isActive ? 'Active on Student Fee Portal' : 'Hidden'}`,
+      reason: 'School bank details managed by Admin',
+    });
+    this.save();
+    return { bankAccount: rec };
+  }
+
+  public deleteBankAccount(bankId: string, actorId: string) {
+    if (!this.state.bankAccounts) return false;
+    const idx = this.state.bankAccounts.findIndex((b) => b.id === bankId);
+    if (idx === -1) return false;
+    const [removed] = this.state.bankAccounts.splice(idx, 1);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Fee Bank Removed',
+      title: `Removed ${removed.bankName}`,
+      target: removed.accountNumber,
+      actor: `Admin (${actorId})`,
+      changeSummary: 'Removed payment account from school fee portal',
+      reason: 'Bank account removed by Admin',
+    });
+    this.save();
+    return true;
+  }
+
+  private syncOverdueStatusesOnChallans(challans: FeeChallan[]): FeeChallan[] {
+    const today = getTodayDateKey();
+    return challans.map((ch) => {
+      if (ch.status === 'Unpaid' && ch.dueDate && today > ch.dueDate) {
+        return { ...ch, status: 'Overdue' as FeeChallanStatus };
+      }
+      return ch;
+    });
+  }
+
+  public launchFees(params: {
+    scope: 'all' | 'class' | 'section' | 'student';
+    className?: string;
+    sectionCode?: string;
+    studentId?: string;
+    title: string;
+    monthLabel: string;
+    issueDate: string;
+    dueDate: string;
+    tuitionFee: number;
+    examFee?: number;
+    otherFee?: number;
+    lateFine?: number;
+    autoLockOnOverdue?: boolean;
+    actorId: string;
+  }) {
+    if (!this.state.feeChallans) this.state.feeChallans = [];
+    const tuitionFee = Math.max(0, Math.round(Number(params.tuitionFee) || 0));
+    const examFee = Math.max(0, Math.round(Number(params.examFee) || 0));
+    const otherFee = Math.max(0, Math.round(Number(params.otherFee) || 0));
+    const lateFine = Math.max(0, Math.round(Number(params.lateFine) || 0));
+    const baseAmount = tuitionFee + examFee + otherFee + lateFine;
+    if (baseAmount <= 0) {
+      return { error: 'Total fee amount must be greater than Rs. 0.' };
+    }
+    const cleanIssue = /^\d{4}-\d{2}-\d{2}$/.test(params.issueDate || '') ? params.issueDate : getTodayDateKey();
+    const cleanDue = /^\d{4}-\d{2}-\d{2}$/.test(params.dueDate || '')
+      ? params.dueDate
+      : addDaysToDateKey(cleanIssue, 10);
+
+    const targets = this.state.users.filter((u) => {
+      if (u.role !== 'student' || u.isActive === false) return false;
+      if (params.scope === 'all') return true;
+      if (params.scope === 'class') return u.className === params.className;
+      if (params.scope === 'section') {
+        return (u.sectionCode || '').toUpperCase() === (params.sectionCode || '').toUpperCase();
+      }
+      if (params.scope === 'student') {
+        return u.id.toLowerCase() === (params.studentId || '').trim().toLowerCase();
+      }
+      return false;
+    });
+
+    if (targets.length === 0) {
+      return { error: 'No active students matched the selected fee launch scope.' };
+    }
+
+    const today = getTodayDateKey();
+    const nowTime = formatNowTime();
+    const monthTag = cleanIssue.slice(0, 7).replace('-', '');
+    let seq = this.state.feeChallans.length + 1;
+    const created: FeeChallan[] = [];
+
+    for (const stu of targets) {
+      const chNo = `INV-${monthTag}-${String(seq++).padStart(4, '0')}`;
+      const challan: FeeChallan = {
+        id: `FEE-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+        challanNo: chNo,
+        studentId: stu.id,
+        studentName: stu.name || stu.id,
+        guardianName: stu.guardianName || 'Parent / Guardian',
+        className: stu.className,
+        sectionCode: stu.sectionCode || '',
+        title: params.title.trim() || 'Monthly School Fee',
+        monthLabel: params.monthLabel.trim() || cleanIssue.slice(0, 7),
+        issueDate: cleanIssue,
+        dueDate: cleanDue,
+        tuitionFee,
+        examFee,
+        otherFee,
+        lateFine,
+        baseAmount,
+        scholarshipPercent: 0,
+        scholarshipAmount: 0,
+        netAmount: baseAmount,
+        status: today > cleanDue ? 'Overdue' : 'Unpaid',
+        autoLockOnOverdue: params.autoLockOnOverdue !== false,
+        createdAt: `${nowTime} · ${cleanIssue}`,
+      };
+      this.state.feeChallans.unshift(challan);
+      created.push(challan);
+
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-${seq}`,
+        targetUserId: stu.id,
+        type: 'fee',
+        title: `Fee Challan Issued · Rs. ${baseAmount.toLocaleString()}`,
+        message: `${challan.title} (${challan.challanNo}) issued on ${cleanIssue}. Due Date: ${cleanDue}.`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Fees Launched',
+      secondaryBadge: `${created.length} Invoices`,
+      title: `${params.title.trim() || 'Monthly Fee'} Launched`,
+      target:
+        params.scope === 'all'
+          ? 'Whole School'
+          : params.scope === 'class'
+          ? params.className || 'Class'
+          : params.scope === 'section'
+          ? params.sectionCode || 'Section'
+          : targets[0].id,
+      actor: `Admin (${params.actorId})`,
+      changeSummary: `${created.length} challans issued · Rs. ${baseAmount.toLocaleString()} each · Due ${cleanDue}`,
+      reason: 'Fee launch initiated by Admin',
+    });
+    this.save();
+    return { createdCount: created.length, sampleChallan: created[0], studentIds: targets.map((t) => t.id) };
+  }
+
+  public updateFeeChallan(
+    challanId: string,
+    updates: {
+      title?: string;
+      issueDate?: string;
+      dueDate?: string;
+      tuitionFee?: number;
+      examFee?: number;
+      otherFee?: number;
+      lateFine?: number;
+      scholarshipPercent?: number;
+      scholarshipReason?: string;
+      status?: FeeChallanStatus;
+      autoLockOnOverdue?: boolean;
+    },
+    actorId: string
+  ) {
+    if (!this.state.feeChallans) return null;
+    const ch = this.state.feeChallans.find((c) => c.id === challanId);
+    if (!ch) return null;
+
+    if (updates.title !== undefined && updates.title.trim()) ch.title = updates.title.trim();
+    if (updates.issueDate && /^\d{4}-\d{2}-\d{2}$/.test(updates.issueDate)) ch.issueDate = updates.issueDate;
+    if (updates.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(updates.dueDate)) ch.dueDate = updates.dueDate;
+    if (updates.tuitionFee !== undefined) ch.tuitionFee = Math.max(0, Math.round(Number(updates.tuitionFee) || 0));
+    if (updates.examFee !== undefined) ch.examFee = Math.max(0, Math.round(Number(updates.examFee) || 0));
+    if (updates.otherFee !== undefined) ch.otherFee = Math.max(0, Math.round(Number(updates.otherFee) || 0));
+    if (updates.lateFine !== undefined) ch.lateFine = Math.max(0, Math.round(Number(updates.lateFine) || 0));
+    if (updates.autoLockOnOverdue !== undefined) ch.autoLockOnOverdue = Boolean(updates.autoLockOnOverdue);
+
+    ch.baseAmount = ch.tuitionFee + ch.examFee + ch.otherFee + ch.lateFine;
+    if (updates.scholarshipPercent !== undefined) {
+      ch.scholarshipPercent = Math.max(0, Math.min(100, Number(updates.scholarshipPercent) || 0));
+      ch.scholarshipReason = updates.scholarshipReason?.trim() || ch.scholarshipReason || 'Merit / Need Scholarship';
+    }
+    ch.scholarshipAmount = Math.round((ch.baseAmount * (ch.scholarshipPercent || 0)) / 100);
+    ch.netAmount = Math.max(0, ch.baseAmount - ch.scholarshipAmount);
+
+    if (updates.status) {
+      ch.status = updates.status;
+      if (updates.status === 'Paid') {
+        ch.paidAt = getTodayDateKey();
+      } else {
+        ch.paidAt = undefined;
+      }
+    }
+
+    const stu = this.getUserById(ch.studentId);
+    if (stu && ch.status === 'Paid') {
+      const stillBlocked = this.getStudentFeeLockStatus(stu, { ignoreManualLockIfPaidAll: true });
+      if (!stillBlocked) {
+        stu.feePortalLocked = false;
+        stu.feeLockReason = undefined;
+      }
+    }
+
+    const nowTime = formatNowTime();
+    const isScholarship = updates.scholarshipPercent !== undefined && updates.scholarshipPercent > 0;
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: isScholarship ? `Scholarship ${ch.scholarshipPercent}%` : ch.status === 'Paid' ? 'Fee Paid' : 'Fee Updated',
+      title: `${ch.challanNo} · ${ch.studentName}`,
+      target: `${ch.studentId} (${ch.className})`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Net Rs. ${ch.netAmount.toLocaleString()} (Base ${ch.baseAmount.toLocaleString()} - ${ch.scholarshipPercent}% Scholarship) · ${ch.status}`,
+      reason: ch.scholarshipReason || 'Fee invoice updated by Admin',
+    });
+
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-FEEU`,
+      targetUserId: ch.studentId,
+      type: 'fee',
+      title: isScholarship
+        ? `Scholarship Applied (${ch.scholarshipPercent}% Off)`
+        : ch.status === 'Paid'
+        ? `Fee Payment Confirmed · ${ch.challanNo}`
+        : `Fee Invoice Updated · ${ch.challanNo}`,
+      message: isScholarship
+        ? `A ${ch.scholarshipPercent}% scholarship (-Rs. ${ch.scholarshipAmount.toLocaleString()}) was applied to ${ch.challanNo}. Payable Amount: Rs. ${ch.netAmount.toLocaleString()}.`
+        : ch.status === 'Paid'
+        ? `Your fee invoice ${ch.challanNo} (Rs. ${ch.netAmount.toLocaleString()}) has been marked Paid.`
+        : `Your fee invoice ${ch.challanNo} was updated. Net Payable: Rs. ${ch.netAmount.toLocaleString()} (Due ${ch.dueDate}).`,
+      createdAt: `${nowTime} · Today`,
+      read: false,
+    });
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return ch;
+  }
+
+  public setStudentFeeLock(studentId: string, locked: boolean, reason: string | undefined, actorId: string) {
+    const stu = this.state.users.find(
+      (u) => u.role === 'student' && u.id.toLowerCase() === studentId.trim().toLowerCase()
+    );
+    if (!stu) return null;
+    stu.feePortalLocked = locked;
+    stu.feeLockReason = locked
+      ? reason?.trim() || 'Student portal locked due to pending / overdue fee challan.'
+      : undefined;
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: locked ? 'Fee Portal Locked' : 'Fee Portal Unlocked',
+      title: `${stu.id} Portal ${locked ? 'Locked' : 'Unlocked'}`,
+      target: `${stu.name || stu.id} (${stu.className})`,
+      actor: `Admin (${actorId})`,
+      changeSummary: stu.feeLockReason || 'Fee access restored',
+      reason: 'Fee lock policy enforced by Admin',
+    });
+
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-FEELK`,
+      targetUserId: stu.id,
+      type: 'fee',
+      title: locked ? 'Portal Locked · Pending Fee' : 'Portal Unlocked · Fee Cleared',
+      message: locked
+        ? stu.feeLockReason!
+        : 'Your student portal access has been restored by Administration.',
+      createdAt: `${formatNowTime()} · Today`,
+      read: false,
+    });
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return stu;
+  }
+
+  public submitStudentFeePaymentProof(
+    challanId: string,
+    studentId: string,
+    bankProvider: BankProvider,
+    paymentReference: string
+  ) {
+    if (!this.state.feeChallans) return { error: 'Challan not found.' };
+    const ch = this.state.feeChallans.find(
+      (c) => c.id === challanId && c.studentId.toLowerCase() === studentId.toLowerCase()
+    );
+    if (!ch) return { error: 'Fee challan not found.' };
+    const ref = paymentReference.trim();
+    if (ref.length < 3) return { error: 'Please enter a valid Transaction / Receipt ID.' };
+
+    const bank = this.getBankAccounts(true).find((b) => b.provider === bankProvider || b.id === bankProvider);
+    ch.status = 'PendingVerification';
+    ch.paymentBankProvider = bank?.provider || bankProvider;
+    ch.paymentBankName = bank?.bankName || bankProvider.toUpperCase();
+    ch.paymentReference = ref;
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Fee Proof Submitted',
+      title: `${ch.challanNo} · ${ch.studentName}`,
+      target: `${ch.paymentBankName} · Ref: ${ref}`,
+      actor: `${ch.studentName} (${ch.studentId})`,
+      changeSummary: `Rs. ${ch.netAmount.toLocaleString()} submitted via ${ch.paymentBankName} (awaiting Principal verification)`,
+      reason: 'Student submitted bank payment reference',
+    });
+
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-FPR`,
+      targetUserId: 'admin',
+      type: 'fee',
+      title: `Fee Receipt Submitted · ${ch.studentId}`,
+      message: `${ch.studentName} (${ch.className}) submitted Ref #${ref} via ${ch.paymentBankName} for ${ch.challanNo} (Rs. ${ch.netAmount.toLocaleString()}).`,
+      createdAt: `${formatNowTime()} · Today`,
+      read: false,
+    });
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return { challan: ch };
+  }
+
+  public getStudentFeeLockStatus(
+    user: StoredUserRecord,
+    opts?: { ignoreManualLockIfPaidAll?: boolean }
+  ): StudentFeeLockNotice | null {
+    if (user.role !== 'student') return null;
+    const today = getTodayDateKey();
+    const myChallans = this.syncOverdueStatusesOnChallans(
+      (this.state.feeChallans || []).filter((c) => c.studentId.toLowerCase() === user.id.toLowerCase())
+    );
+    const unpaidChallans = myChallans.filter((c) => c.status !== 'Paid');
+    const overdueAutoChallans = unpaidChallans.filter((c) => c.autoLockOnOverdue && today > c.dueDate);
+
+    if (opts?.ignoreManualLockIfPaidAll && unpaidChallans.length === 0) {
+      return null;
+    }
+
+    const isManuallyLocked = Boolean(user.feePortalLocked);
+    if (!isManuallyLocked && overdueAutoChallans.length === 0) {
+      return null;
+    }
+
+    const totalDue = unpaidChallans.reduce((acc, c) => acc + c.netAmount, 0);
+    const reason = isManuallyLocked
+      ? user.feeLockReason || 'Portal access is locked by Administration due to unpaid school fee.'
+      : `Fee submission due date (${overdueAutoChallans[0].dueDate}) has passed. Please clear your fee challan and submit payment reference to unlock the portal.`;
+
+    return {
+      studentId: user.id,
+      studentName: user.name || user.id,
+      className: user.className,
+      sectionCode: user.sectionCode,
+      schoolName: this.state.schoolName || 'MarkIt Model Academy',
+      schoolLogo: this.state.schoolLogo,
+      reason,
+      totalDue,
+      overdueCount: overdueAutoChallans.length || unpaidChallans.length,
+      challans: myChallans,
+      bankAccounts: this.getBankAccounts(true),
+    };
+  }
+
   public getStats(): {
     teacherCount: number;
     studentCount: number;
@@ -3585,10 +4741,13 @@ export class MarkItStore {
     );
 
     const emptyClasses = createEmptyClasses();
+    const emptySections = makeInitialSectionConfigs([adminUser], true);
     const todayKey = getTodayDateKey();
 
     this.state.users = [adminUser];
     this.state.classes = emptyClasses;
+    this.state.enabledSections = emptySections;
+    this.state.feeChallans = [];
     this.state.attendanceByDate = { [todayKey]: cloneClassesForDate(emptyClasses, todayKey) };
     this.state.teacherAllocations = [];
     this.state.subjectClasses = [];

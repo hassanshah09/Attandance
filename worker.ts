@@ -12,6 +12,7 @@ import {
   SUPERADMIN_SCHOOL_ID,
 } from './server/multiTenant.ts';
 import { type PersistedSession, type StorePersistence } from './server/store.ts';
+import { type StudentFeeLockNotice } from './src/types/markit.ts';
 
 interface CfWebSocket extends WebSocket {
   accept(): void;
@@ -174,7 +175,7 @@ export class MarkItDurableObject {
             type: 'workspace:sync',
             event: eventSummary || null,
             pushAlert: matchedPush,
-            user: toUserProfile(userRecord, tenant),
+            user: toUserProfile(userRecord, tenant, store.getSchoolLogo()),
             workspace: store.getWorkspaceForUser(
               userRecord,
               att.dateKey || session.dateKey,
@@ -204,6 +205,34 @@ export class MarkItDurableObject {
         ws.close(4003, 'School locked');
       } catch {
         // ignore closed sockets
+      }
+    }
+  };
+
+  private handleUserLocked = (
+    schoolId: string,
+    userId: string,
+    reason: string,
+    feeNotice?: StudentFeeLockNotice
+  ) => {
+    const targetLower = userId.trim().toLowerCase();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      if (!att?.token || att.schoolId !== schoolId) continue;
+      const session = this.manager.getSession(att.token);
+      if (!session || session.userId.toLowerCase() !== targetLower) continue;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: feeNotice ? 'fee:locked' : 'account:reset',
+            error: reason,
+            feeLocked: Boolean(feeNotice),
+            feeNotice: feeNotice || null,
+          })
+        );
+        ws.close(4003, 'User access restricted');
+      } catch {
+        // ignore
       }
     }
   };
@@ -295,7 +324,7 @@ export class MarkItDurableObject {
               type: 'workspace:sync',
               event: null,
               pushAlert: null,
-              user: toUserProfile(userRecord, tenant),
+              user: toUserProfile(userRecord, tenant, store.getSchoolLogo()),
               workspace: store.getWorkspaceForUser(userRecord, resolvedDate, undefined, {
                 includeYearAnalytics: false,
               }),
@@ -312,6 +341,7 @@ export class MarkItDurableObject {
         manager: this.manager,
         broadcastWorkspaceSync: this.broadcastWorkspaceSync,
         onSchoolLocked: this.handleSchoolLocked,
+        onUserLocked: this.handleUserLocked,
         scheduleBackgroundTask: (promise) => this.ctx.waitUntil?.(promise),
         allowedOriginsEnv: this.env.ALLOWED_ORIGINS,
         appUrlEnv: this.env.APP_URL,
@@ -374,7 +404,7 @@ export class MarkItDurableObject {
               type: 'workspace:sync',
               event: null,
               pushAlert: null,
-              user: toUserProfile(u, tenant),
+              user: toUserProfile(u, tenant, store.getSchoolLogo()),
               workspace: store.getWorkspaceForUser(u, msg.dateKey, undefined, {
                 includeYearAnalytics: false,
               }),

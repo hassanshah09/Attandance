@@ -19,7 +19,7 @@ import {
 } from './server/multiTenant.ts';
 import { createNodePersistence } from './server/nodePersistence.ts';
 import { type PersistedSession, type StoredUserRecord } from './server/store.ts';
-import { type UserRole } from './src/types/markit.ts';
+import { type StudentFeeLockNotice, type UserRole } from './src/types/markit.ts';
 
 type ActiveSession = PersistedSession;
 
@@ -75,6 +75,11 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     res.status(401).json({ error: 'Account no longer exists' });
     return;
   }
+  const feeNotice = store.getStudentFeeLockStatus(userRecord);
+  if (feeNotice) {
+    res.status(403).json({ error: feeNotice.reason, feeLocked: true, feeNotice });
+    return;
+  }
   req.session = session;
   req.userRecord = userRecord;
   next();
@@ -113,7 +118,7 @@ function broadcastWorkspaceSync(
           type: 'workspace:sync',
           event: eventSummary || null,
           pushAlert: matchedPush,
-          user: toUserProfile(userRecord, tenant),
+          user: toUserProfile(userRecord, tenant, store.getSchoolLogo()),
           workspace: store.getWorkspaceForUser(userRecord, session.dateKey),
         })
       );
@@ -137,6 +142,34 @@ function handleSchoolLocked(schoolId: string, reason: string) {
         );
       }
       ws.close(4003, 'School locked');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function handleUserLocked(
+  schoolId: string,
+  userId: string,
+  reason: string,
+  feeNotice?: StudentFeeLockNotice
+) {
+  const targetLower = userId.trim().toLowerCase();
+  for (const [ws, session] of wsClients.entries()) {
+    if ((session.schoolId || 'school-main') !== schoolId) continue;
+    if (session.userId.toLowerCase() !== targetLower) continue;
+    try {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: feeNotice ? 'fee:locked' : 'account:reset',
+            error: reason,
+            feeLocked: Boolean(feeNotice),
+            feeNotice: feeNotice || null,
+          })
+        );
+      }
+      ws.close(4003, 'User access restricted');
     } catch {
       // ignore
     }
@@ -262,6 +295,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
       manager,
       broadcastWorkspaceSync,
       onSchoolLocked: handleSchoolLocked,
+      onUserLocked: handleUserLocked,
       scheduleBackgroundTask: (p) => {
         void p;
       },
@@ -364,12 +398,25 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
       }
       const userRecord = store.getUserById(session.userId);
       if (userRecord) {
+        const feeNotice = store.getStudentFeeLockStatus(userRecord);
+        if (feeNotice) {
+          ws.send(
+            JSON.stringify({
+              type: 'fee:locked',
+              error: feeNotice.reason,
+              feeLocked: true,
+              feeNotice,
+            })
+          );
+          ws.close(4003, 'Fee overdue');
+          return;
+        }
         ws.send(
           JSON.stringify({
             type: 'workspace:sync',
             event: null,
             pushAlert: null,
-            user: toUserProfile(userRecord, tenant),
+            user: toUserProfile(userRecord, tenant, store.getSchoolLogo()),
             workspace: store.getWorkspaceForUser(userRecord, session.dateKey),
           })
         );
@@ -403,7 +450,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
                 type: 'workspace:sync',
                 event: null,
                 pushAlert: null,
-                user: toUserProfile(u, tenant),
+                user: toUserProfile(u, tenant, store.getSchoolLogo()),
                 workspace: store.getWorkspaceForUser(u, session.dateKey),
               })
             );

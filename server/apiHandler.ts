@@ -1,9 +1,13 @@
 import crypto from 'node:crypto';
 import {
   type AttendanceStatus,
+  type BankProvider,
+  type FeeChallanStatus,
   getTodayDateKey,
   type SchoolPlanType,
   type SchoolTenant,
+  type SectionLetter,
+  type StudentFeeLockNotice,
   type UserProfile,
   type UserRole,
 } from '../src/types/markit.ts';
@@ -36,6 +40,12 @@ export interface ApiContext {
   scheduleBackgroundTask?: (promise: Promise<unknown>) => void;
   onUserIdRedirects?: (schoolId: string, redirectMap: Map<string, string>) => void;
   onSchoolLocked?: (schoolId: string, reason: string) => void;
+  onUserLocked?: (
+    schoolId: string,
+    userId: string,
+    reason: string,
+    feeNotice?: StudentFeeLockNotice
+  ) => void;
   allowedOriginsEnv?: string;
   appUrlEnv?: string;
   requestOrigin?: string;
@@ -93,8 +103,12 @@ async function deliverWebPushForAlert(
   return { sent, failed, total: subs.length };
 }
 
-export function toUserProfile(u: StoredUserRecord, tenant?: SchoolTenant | null): UserProfile {
-  const display = u.nickname || u.name;
+export function toUserProfile(
+  u: StoredUserRecord,
+  tenant?: SchoolTenant | null,
+  schoolLogoOverride?: string
+): UserProfile {
+  const display = u.nickname || u.name || u.id;
   const parts = display.replace(/^(Sir|Ms\.|Mr\.|Ustadh)\s+/i, '').trim().split(/\s+/);
   const initials =
     parts
@@ -125,6 +139,7 @@ export function toUserProfile(u: StoredUserRecord, tenant?: SchoolTenant | null)
 
   const schoolName = tenant?.name || 'MarkIt School Portal';
   const schoolCode = tenant?.code || 'MK-01';
+  const secLabel = u.sectionCode ? `${u.className} · Section ${u.sectionCode}` : u.className;
 
   return {
     id: u.id,
@@ -138,20 +153,22 @@ export function toUserProfile(u: StoredUserRecord, tenant?: SchoolTenant | null)
         ? `Principal · ${schoolName}`
         : u.role === 'teacher'
         ? `${u.subjectDetails || u.subject || 'Faculty'} Teacher`
-        : `${u.className} · ${u.id}`,
+        : `${secLabel} · ${u.id}`,
     subtitle:
       u.role === 'admin'
         ? `${schoolName} (${schoolCode})`
         : u.role === 'teacher'
         ? `${schoolName} · ${u.subjectDetails || u.subject || 'Faculty'}`
-        : `${schoolName} · ${u.className}`,
+        : `${schoolName} · ${secLabel}`,
     className: u.className,
     sectionCode: u.sectionCode,
+    sectionLabel: secLabel,
     initials,
     campusCode: schoolCode,
     campusName: schoolName,
     schoolId: tenant?.id,
     schoolName,
+    schoolLogo: schoolLogoOverride !== undefined ? schoolLogoOverride : tenant?.logoUrl,
     schoolExpiresAt: tenant?.expiresAt ?? null,
   };
 }
@@ -277,7 +294,8 @@ type AuthenticatedContext =
 function authenticateRequest(
   req: Request,
   manager: MarkItMultiTenantManager,
-  corsHeaders: Record<string, string>
+  corsHeaders: Record<string, string>,
+  opts?: { allowFeeLocked?: boolean }
 ): AuthenticatedContext | Response {
   const token = extractBearerToken(req);
   if (!token) {
@@ -331,6 +349,22 @@ function authenticateRequest(
   if (!userRecord) {
     return jsonResponse({ error: 'Account no longer exists' }, 401, corsHeaders);
   }
+
+  if (!opts?.allowFeeLocked) {
+    const feeNotice = store.getStudentFeeLockStatus(userRecord);
+    if (feeNotice) {
+      return jsonResponse(
+        {
+          error: feeNotice.reason,
+          feeLocked: true,
+          feeNotice,
+        },
+        403,
+        corsHeaders
+      );
+    }
+  }
+
   return { kind: 'school', session, userRecord, tenant, store };
 }
 
@@ -458,6 +492,18 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       );
     }
 
+    if (result.kind === 'fee_blocked') {
+      return jsonResponse(
+        {
+          error: result.feeNotice.reason,
+          feeLocked: true,
+          feeNotice: result.feeNotice,
+        },
+        403,
+        cors
+      );
+    }
+
     const token = crypto.randomBytes(32).toString('hex');
     const resolvedDate =
       dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : getTodayDateKey();
@@ -506,7 +552,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'POST' && path === '/api/auth/logout') {
-    const auth = authenticateRequest(req, manager, cors);
+    const auth = authenticateRequest(req, manager, cors, { allowFeeLocked: true });
     if (auth instanceof Response) return auth;
     const body = await readJsonBody<{ deviceId?: string }>(req);
     if (body.deviceId && typeof body.deviceId === 'string') {
@@ -737,7 +783,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       kind: 'profile:updated',
       message: `${updated.name} updated profile`,
     });
-    return jsonResponse({ ok: true, user: toUserProfile(updated, auth.tenant) }, 200, cors);
+    return jsonResponse(
+      { ok: true, user: toUserProfile(updated, auth.tenant, auth.store.getSchoolLogo()) },
+      200,
+      cors
+    );
   }
 
   if (method === 'POST' && path === '/api/auth/forgot-password') {
@@ -855,7 +905,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         ok: true,
         ...resetSummary,
-        user: toUserProfile(auth.userRecord, auth.tenant),
+        user: toUserProfile(auth.userRecord, auth.tenant, auth.store.getSchoolLogo()),
         workspace: auth.store.getWorkspaceForUser(auth.userRecord, undefined, undefined, {
           includeYearAnalytics: false,
         }),
@@ -994,6 +1044,31 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(result, 200, cors);
   }
 
+  const resetUserAcctMatch = /^\/api\/admin\/users\/([^/]+)\/reset-account$/.exec(path);
+  if (method === 'POST' && resetUserAcctMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const targetId = decodeURIComponent(resetUserAcctMatch[1]);
+    const result = auth.store.resetUserAccount(targetId, auth.userRecord.id);
+    if (!result) {
+      return jsonResponse({ error: 'User ID not found.' }, 404, cors);
+    }
+    manager.evictSingleSchoolUserSessions(auth.tenant.id, result.user.id);
+    ctx.onUserLocked?.(
+      auth.tenant.id,
+      result.user.id,
+      'Your account was reset by School Admin. Please sign in with the default password to re-activate.'
+    );
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'directory:updated',
+      message: `${result.user.id} reset to Blank / Inactive`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/admin/passwords/bulk') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -1127,31 +1202,423 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
-    const { gradeCode, teacherId } = await readJsonBody<{
+    const { gradeCode, sectionCode, teacherId } = await readJsonBody<{
       gradeCode?: string;
+      sectionCode?: string;
       teacherId?: string;
     }>(req);
-    if (!gradeCode || !teacherId) {
-      return jsonResponse({ error: 'Class and teacherId are required.' }, 400, cors);
+    const targetCode = sectionCode || gradeCode;
+    if (!targetCode || !teacherId) {
+      return jsonResponse({ error: 'Class/Section and teacherId are required.' }, 400, cors);
     }
-    const result = auth.store.assignClassIncharge(gradeCode, teacherId, auth.userRecord.id);
+    const result = auth.store.assignClassIncharge(targetCode, teacherId, auth.userRecord.id);
     if (!result) {
-      return jsonResponse({ error: 'Class or teacher not found.' }, 404, cors);
+      return jsonResponse({ error: 'Class/Section or teacher not found.' }, 404, cors);
     }
     broadcastForSchool(
       auth.tenant.id,
       auth.store,
       {
         kind: 'incharge:updated',
-        message: `${result.grade.name} Class Teacher set to ${result.teacher.name}`,
+        message: `${result.section.sectionLabel} Class Teacher set to ${result.teacher.name}`,
       },
       {
-        title: `Class Teacher Assigned · ${result.grade.name}`,
-        body: `You are now Class Teacher for ${result.grade.name} daily attendance.`,
+        title: `Class Teacher Assigned · ${result.section.sectionLabel}`,
+        body: `You are now Class Teacher for ${result.section.sectionLabel} daily attendance.`,
         targetUserIds: [result.teacher.id],
       }
     );
-    return jsonResponse({ ok: true, grade: result.grade, teacherId: result.teacher.id }, 200, cors);
+    return jsonResponse(
+      { ok: true, grade: result.grade, section: result.section, teacherId: result.teacher.id },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/admin/incharge/swap') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { codeA, codeB } = await readJsonBody<{ codeA?: string; codeB?: string }>(req);
+    if (!codeA || !codeB) {
+      return jsonResponse({ error: 'Two classes/sections are required to swap.' }, 400, cors);
+    }
+    const result = auth.store.swapClassTeachers(codeA, codeB, auth.userRecord.id);
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    const targetIds = [result.clsA.teacherId, result.clsB.teacherId].filter(Boolean);
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'incharge:swapped',
+        message: `Swapped Class Teachers: ${result.clsA.code} ↔ ${result.clsB.code}`,
+      },
+      targetIds.length > 0
+        ? {
+            title: 'Class Teacher Assignment Swapped',
+            body: `Admin swapped daily attendance incharge classes (${result.clsA.code} ↔ ${result.clsB.code}).`,
+            targetUserIds: targetIds,
+          }
+        : undefined
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/sections') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { gradeCode, sectionLetter, active } = await readJsonBody<{
+      gradeCode?: string;
+      sectionLetter?: SectionLetter;
+      active?: boolean;
+    }>(req);
+    if (!gradeCode || !sectionLetter || !['A', 'B', 'C'].includes(sectionLetter)) {
+      return jsonResponse({ error: 'Valid gradeCode and sectionLetter (A, B, or C) are required.' }, 400, cors);
+    }
+    const result = auth.store.toggleClassSection(
+      gradeCode,
+      sectionLetter,
+      Boolean(active),
+      auth.userRecord.id
+    );
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'sections:updated',
+      message: `${result.section.gradeName} Section ${result.section.label} ${result.section.active ? 'enabled' : 'disabled'}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/students/assign-section') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { studentId, sectionLetter } = await readJsonBody<{
+      studentId?: string;
+      sectionLetter?: SectionLetter;
+    }>(req);
+    if (!studentId || !sectionLetter || !['A', 'B', 'C'].includes(sectionLetter)) {
+      return jsonResponse({ error: 'studentId and sectionLetter (A, B, or C) are required.' }, 400, cors);
+    }
+    const result = auth.store.assignStudentSection(studentId, sectionLetter, auth.userRecord.id);
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'directory:updated',
+      message: `${result.student.id} moved to Section ${result.sectionCode}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/school-logo') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { logoUrl } = await readJsonBody<{ logoUrl?: string | null }>(req);
+    const cleanLogo = typeof logoUrl === 'string' && logoUrl.trim() ? logoUrl.trim() : null;
+    if (cleanLogo && !/^data:image\/|^https?:\/\//i.test(cleanLogo)) {
+      return jsonResponse({ error: 'Logo must be a valid image upload or HTTPS/HTTP URL.' }, 400, cors);
+    }
+    if (cleanLogo && cleanLogo.length > 450_000) {
+      return jsonResponse({ error: 'Logo image is too large (max ~350KB). Please choose a smaller image.' }, 400, cors);
+    }
+    const resLogo = auth.store.setSchoolLogo(cleanLogo, auth.userRecord.id);
+    manager.updateSchoolLogo(auth.tenant.id, resLogo.schoolLogo);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'logo:updated',
+      message: resLogo.schoolLogo ? 'School logo updated by Admin' : 'School logo reset to default',
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        schoolLogo: resLogo.schoolLogo,
+        user: toUserProfile(auth.userRecord, auth.tenant, resLogo.schoolLogo),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/admin/timetable') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      id?: string;
+      className?: string;
+      sectionCode?: string;
+      periodNumber?: number;
+      isBreak?: boolean;
+      subjectName?: string;
+      teacherId?: string;
+      startTime?: string;
+      endTime?: string;
+      room?: string;
+    }>(req);
+    if (!body.className || !body.subjectName || !body.startTime || !body.endTime) {
+      return jsonResponse(
+        { error: 'Class, subject/title, start time, and end time are required.' },
+        400,
+        cors
+      );
+    }
+    const result = auth.store.upsertTimetableSlot({
+      id: body.id,
+      className: body.className,
+      sectionCode: body.sectionCode,
+      periodNumber: Number(body.periodNumber) || 1,
+      isBreak: Boolean(body.isBreak),
+      subjectName: body.subjectName,
+      teacherId: body.teacherId,
+      startTime: body.startTime,
+      endTime: body.endTime,
+      room: body.room,
+      actorId: auth.userRecord.id,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'timetable:updated',
+      message: `Timetable updated: ${result.slot.className} · ${result.slot.subjectName}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  const deleteTimetableMatch = /^\/api\/admin\/timetable\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && deleteTimetableMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const ok = auth.store.deleteTimetableSlot(
+      decodeURIComponent(deleteTimetableMatch[1]),
+      auth.userRecord.id
+    );
+    if (!ok) return jsonResponse({ error: 'Timetable slot not found.' }, 404, cors);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'timetable:updated',
+      message: 'Timetable slot removed',
+    });
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/banks') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      id?: string;
+      provider?: BankProvider;
+      bankName?: string;
+      accountTitle?: string;
+      accountNumber?: string;
+      iban?: string;
+      branchCode?: string;
+      isActive?: boolean;
+    }>(req);
+    if (!body.provider || !body.bankName || !body.accountTitle || !body.accountNumber) {
+      return jsonResponse(
+        { error: 'Bank provider, bank name, account title, and account number are required.' },
+        400,
+        cors
+      );
+    }
+    const result = auth.store.upsertBankAccount({
+      id: body.id,
+      provider: body.provider,
+      bankName: body.bankName,
+      accountTitle: body.accountTitle,
+      accountNumber: body.accountNumber,
+      iban: body.iban,
+      branchCode: body.branchCode,
+      isActive: body.isActive,
+      actorId: auth.userRecord.id,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'banks:updated',
+      message: `Payment account updated: ${result.bankAccount.bankName}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  const deleteBankMatch = /^\/api\/admin\/banks\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && deleteBankMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const ok = auth.store.deleteBankAccount(decodeURIComponent(deleteBankMatch[1]), auth.userRecord.id);
+    if (!ok) return jsonResponse({ error: 'Bank account not found.' }, 404, cors);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'banks:updated',
+      message: 'Payment bank account removed',
+    });
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/fees/launch') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      scope?: 'all' | 'class' | 'section' | 'student';
+      className?: string;
+      sectionCode?: string;
+      studentId?: string;
+      title?: string;
+      monthLabel?: string;
+      issueDate?: string;
+      dueDate?: string;
+      tuitionFee?: number;
+      examFee?: number;
+      otherFee?: number;
+      lateFine?: number;
+      autoLockOnOverdue?: boolean;
+    }>(req);
+    if (!body.scope || !['all', 'class', 'section', 'student'].includes(body.scope)) {
+      return jsonResponse({ error: 'Valid fee launch scope is required.' }, 400, cors);
+    }
+    const result = auth.store.launchFees({
+      scope: body.scope,
+      className: body.className,
+      sectionCode: body.sectionCode,
+      studentId: body.studentId,
+      title: body.title || 'Monthly School Fee',
+      monthLabel: body.monthLabel || (body.issueDate || getTodayDateKey()).slice(0, 7),
+      issueDate: body.issueDate || getTodayDateKey(),
+      dueDate: body.dueDate || '',
+      tuitionFee: Number(body.tuitionFee) || 0,
+      examFee: Number(body.examFee) || 0,
+      otherFee: Number(body.otherFee) || 0,
+      lateFine: Number(body.lateFine) || 0,
+      autoLockOnOverdue: body.autoLockOnOverdue !== false,
+      actorId: auth.userRecord.id,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'fees:launched',
+        message: `Fee challans launched (${result.createdCount} invoices)`,
+      },
+      {
+        title: `New Fee Challan · ${result.sampleChallan.title}`,
+        body: `Rs. ${result.sampleChallan.netAmount.toLocaleString()} due by ${result.sampleChallan.dueDate}. View your Family Invoice.`,
+        targetUserIds: result.studentIds,
+      }
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  const updateFeeMatch = /^\/api\/admin\/fees\/([^/]+)$/.exec(path);
+  if (method === 'PATCH' && updateFeeMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const challanId = decodeURIComponent(updateFeeMatch[1]);
+    const body = await readJsonBody<{
+      title?: string;
+      issueDate?: string;
+      dueDate?: string;
+      tuitionFee?: number;
+      examFee?: number;
+      otherFee?: number;
+      lateFine?: number;
+      scholarshipPercent?: number;
+      scholarshipReason?: string;
+      status?: FeeChallanStatus;
+      autoLockOnOverdue?: boolean;
+    }>(req);
+    const updated = auth.store.updateFeeChallan(challanId, body, auth.userRecord.id);
+    if (!updated) {
+      return jsonResponse({ error: 'Fee challan not found.' }, 404, cors);
+    }
+    const stu = auth.store.getUserById(updated.studentId);
+    if (stu) {
+      const feeNotice = auth.store.getStudentFeeLockStatus(stu);
+      if (feeNotice) {
+        manager.evictSingleSchoolUserSessions(auth.tenant.id, stu.id);
+        ctx.onUserLocked?.(auth.tenant.id, stu.id, feeNotice.reason, feeNotice);
+      }
+    }
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'fees:updated',
+        message: `${updated.challanNo} updated (Rs. ${updated.netAmount.toLocaleString()})`,
+      },
+      {
+        title: `Fee Challan Updated · ${updated.challanNo}`,
+        body:
+          updated.scholarshipPercent > 0
+            ? `${updated.scholarshipPercent}% Scholarship applied! Net payable: Rs. ${updated.netAmount.toLocaleString()}.`
+            : `Fee status: ${updated.status} · Net payable: Rs. ${updated.netAmount.toLocaleString()}.`,
+        targetUserIds: [updated.studentId],
+      }
+    );
+    return jsonResponse({ challan: updated }, 200, cors);
+  }
+
+  const feeLockStudentMatch = /^\/api\/admin\/students\/([^/]+)\/fee-lock$/.exec(path);
+  if (method === 'POST' && feeLockStudentMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const studentId = decodeURIComponent(feeLockStudentMatch[1]);
+    const { locked, reason } = await readJsonBody<{ locked?: boolean; reason?: string }>(req);
+    const stu = auth.store.setStudentFeeLock(studentId, Boolean(locked), reason, auth.userRecord.id);
+    if (!stu) {
+      return jsonResponse({ error: 'Student not found.' }, 404, cors);
+    }
+    if (locked) {
+      const feeNotice = auth.store.getStudentFeeLockStatus(stu);
+      manager.evictSingleSchoolUserSessions(auth.tenant.id, stu.id);
+      ctx.onUserLocked?.(
+        auth.tenant.id,
+        stu.id,
+        feeNotice?.reason || 'Student portal locked due to pending fees.',
+        feeNotice || undefined
+      );
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'fees:lock',
+      message: `${stu.id} fee portal ${locked ? 'locked' : 'unlocked'}`,
+    });
+    return jsonResponse({ ok: true, student: auth.store.toPublicUser(stu, true) }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/admin/subjects') {
@@ -1307,7 +1774,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       auth.store,
       {
         kind: 'leave:updated',
-        message: `${updated.studentName} leave ${status === 'Approved' ? 'Accepted (Auto-Marked Present)' : status}`,
+        message: `${updated.studentName} leave ${status === 'Approved' ? 'Accepted (Marked as Leave · L)' : status}`,
       },
       {
         title:
@@ -1318,7 +1785,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
             : `Leave ${status}`,
         body:
           status === 'Approved'
-            ? `Your ${updated.type} leave (${updated.fromDate}) was Accepted and marked Present.`
+            ? `Your ${updated.type} leave (${updated.fromDate}${updated.toDate && updated.toDate !== updated.fromDate ? ` to ${updated.toDate}` : ''}) was Accepted and marked as Leave (L).`
             : status === 'Rejected'
             ? `Your ${updated.type} leave (${updated.fromDate}) was Declined. Reason: ${rejectionNote}`
             : `Your ${updated.type} leave (${updated.fromDate}) was marked ${status}.`,
@@ -1600,6 +2067,95 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       }
     );
     return jsonResponse({ leaveRequest: result.leaveRequest, quota: result.quota }, 200, cors);
+  }
+
+  const submitProofMatch = /^\/api\/student\/fees\/([^/]+)\/submit-proof$/.exec(path);
+  if (method === 'POST' && submitProofMatch) {
+    const challanId = decodeURIComponent(submitProofMatch[1]);
+    const body = await readJsonBody<{
+      studentId?: string;
+      schoolId?: string;
+      bankProvider?: BankProvider;
+      paymentReference?: string;
+    }>(req);
+
+    const hasToken = Boolean(extractBearerToken(req));
+    if (hasToken) {
+      const auth = authenticateRequest(req, manager, cors, { allowFeeLocked: true });
+      if (auth instanceof Response) return auth;
+      if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+      const roleErr = requireRole(auth.userRecord, ['student', 'admin'], cors);
+      if (roleErr) return roleErr;
+      const targetStuId =
+        auth.userRecord.role === 'student'
+          ? auth.userRecord.id
+          : body.studentId?.trim() || auth.userRecord.id;
+      const resProof = auth.store.submitStudentFeePaymentProof(
+        challanId,
+        targetStuId,
+        body.bankProvider || 'easypaisa',
+        body.paymentReference || ''
+      );
+      if ('error' in resProof) {
+        return jsonResponse({ error: resProof.error }, 400, cors);
+      }
+      broadcastForSchool(
+        auth.tenant.id,
+        auth.store,
+        {
+          kind: 'fees:proof',
+          message: `Fee receipt submitted for ${resProof.challan.challanNo} by ${resProof.challan.studentId}`,
+        },
+        {
+          title: `Fee Receipt Submitted · ${resProof.challan.studentId}`,
+          body: `${resProof.challan.studentName} submitted payment Ref #${resProof.challan.paymentReference} via ${resProof.challan.paymentBankName}.`,
+          targetRole: 'admin',
+        }
+      );
+      return jsonResponse(resProof, 200, cors);
+    }
+
+    // Lock-screen unauthenticated submission for currently fee-locked student
+    const cleanStuId = (body.studentId || '').trim();
+    if (!cleanStuId) {
+      return jsonResponse({ error: 'Authentication or valid Student ID is required.' }, 401, cors);
+    }
+    const candidateSchools = body.schoolId
+      ? [manager.getSchoolById(body.schoolId)].filter((s): s is SchoolTenant => Boolean(s))
+      : manager.getSchools();
+    for (const tenant of candidateSchools) {
+      const store = manager.getSchoolStore(tenant.id);
+      if (!store) continue;
+      const stu = store.getUserById(cleanStuId);
+      if (!stu || stu.role !== 'student') continue;
+      const lockStatus = store.getStudentFeeLockStatus(stu);
+      if (!lockStatus) continue;
+      if (!lockStatus.challans.some((c) => c.id === challanId)) continue;
+      const resProof = store.submitStudentFeePaymentProof(
+        challanId,
+        stu.id,
+        body.bankProvider || 'easypaisa',
+        body.paymentReference || ''
+      );
+      if ('error' in resProof) {
+        return jsonResponse({ error: resProof.error }, 400, cors);
+      }
+      broadcastForSchool(
+        tenant.id,
+        store,
+        {
+          kind: 'fees:proof',
+          message: `Fee receipt submitted for ${resProof.challan.challanNo} by ${resProof.challan.studentId}`,
+        },
+        {
+          title: `Fee Receipt Submitted · ${resProof.challan.studentId}`,
+          body: `${resProof.challan.studentName} submitted payment Ref #${resProof.challan.paymentReference} via ${resProof.challan.paymentBankName}.`,
+          targetRole: 'admin',
+        }
+      );
+      return jsonResponse(resProof, 200, cors);
+    }
+    return jsonResponse({ error: 'Fee challan not found or unauthorized.' }, 403, cors);
   }
 
   if (method === 'POST' && path === '/api/notifications/read') {

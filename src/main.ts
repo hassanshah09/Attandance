@@ -2,10 +2,13 @@ import './index.css';
 import {
   AttendanceStatus,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
+  FEATURE_ONBOARDING_VERSION,
   getTodayDateKey,
   LOCKED_MODULES,
+  PLATFORM_LAUNCH_DATE,
   SchoolPlanType,
   SchoolTenant,
+  StudentFeeLockNotice,
   SuperAdminOverviewPayload,
   UserProfile,
 } from './types/markit';
@@ -119,14 +122,8 @@ function saveOfflineQueue(queue: OfflineQueuedAction[]) {
 
 const deviceId = getOrCreateDeviceId();
 
-const hasAuthToken = Boolean(
-  typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_TOKEN_KEY) : null
-);
-const onboardingCompleted =
-  typeof localStorage !== 'undefined' ? localStorage.getItem('markit_onboarding_done') === '1' : false;
-
 const state: PortalState = {
-  showSplash: !hasAuthToken && !onboardingCompleted,
+  showSplash: false,
   onboardingSlide: 0,
   theme: (localStorage.getItem('markit_theme_mode') as 'light' | 'dark') || 'light',
   routePath: window.location.pathname.toLowerCase(),
@@ -147,6 +144,28 @@ const state: PortalState = {
   classes: [],
   classIncharges: [],
   subjectClasses: [],
+  enabledSections: [],
+  timetableSlots: [],
+  bankAccounts: [],
+  feeChallans: [],
+  schoolLogo: undefined,
+  platformLaunchDate: PLATFORM_LAUNCH_DATE,
+  postLoginOnboardingOpen: false,
+  postLoginSlide: 0,
+  feeLockNotice: null,
+  invoiceChallanId: null,
+  scholarshipModalChallanId: null,
+  scholarshipPreviewPercent: 0,
+  editFeeModalChallanId: null,
+  openFeeMenuId: null,
+  feeSearch: '',
+  feeStatusFilter: 'all',
+  feeClassFilter: 'All',
+  feeLaunchScope: 'class',
+  timetableGradeFilter: 'Nursery',
+  editingTimetableSlot: null,
+  timetableModalOpen: false,
+  sectionGradeFilter: 'Nursery',
   yearAnalytics: null,
   studentYearSummary: null,
   studentLeaveQuota: null,
@@ -210,7 +229,6 @@ const state: PortalState = {
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
 let ws: WebSocket | null = null;
-let splashTimer: number | null = null;
 let devicePollTimer: number | null = null;
 let lastRenderedAuth = false;
 const alertedNotifIds = new Set<string>();
@@ -273,6 +291,137 @@ function handleForcedSchoolLock(params: {
   render();
 }
 
+function handleForcedFeeLock(feeNotice: StudentFeeLockNotice) {
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  authToken = null;
+  alertedNotifIds.clear();
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  state.isAuthenticated = false;
+  state.currentUser = EMPTY_PROFILE;
+  state.notifications = [];
+  state.mobileDrawerOpen = false;
+  state.notifPanelOpen = false;
+  state.postLoginOnboardingOpen = false;
+  state.activeClassId = null;
+  state.teacherReviewStage = false;
+  state.schoolLockNotice = null;
+  state.loginError = null;
+  state.feeLockNotice = feeNotice;
+  void clearDeviceUserInServiceWorker();
+  render();
+}
+
+function handleAccountResetForced(reason?: string) {
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  authToken = null;
+  alertedNotifIds.clear();
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  state.isAuthenticated = false;
+  state.currentUser = EMPTY_PROFILE;
+  state.notifications = [];
+  state.mobileDrawerOpen = false;
+  state.notifPanelOpen = false;
+  state.postLoginOnboardingOpen = false;
+  state.feeLockNotice = null;
+  state.schoolLockNotice = null;
+  state.loginError = reason || 'Your account was reset by School Admin.';
+  void clearDeviceUserInServiceWorker();
+  render();
+}
+
+function maybeOpenPostLoginOnboarding(userId: string) {
+  if (!userId) return;
+  const key = `markit_onboard_${FEATURE_ONBOARDING_VERSION}_${userId.toLowerCase()}`;
+  if (localStorage.getItem(key) !== '1') {
+    state.postLoginOnboardingOpen = true;
+    state.postLoginSlide = 0;
+  }
+}
+
+function markPostLoginOnboardingDone() {
+  if (state.currentUser?.id) {
+    const key = `markit_onboard_${FEATURE_ONBOARDING_VERSION}_${state.currentUser.id.toLowerCase()}`;
+    localStorage.setItem(key, '1');
+  }
+  state.postLoginOnboardingOpen = false;
+  state.postLoginSlide = 0;
+}
+
+async function resizeImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image format'));
+      img.onload = () => {
+        const maxDim = 260;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round((img.width || maxDim) * scale));
+        const h = Math.max(1, Math.round((img.height || maxDim) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const pngUrl = canvas.toDataURL('image/png');
+        resolve(pngUrl.length > 350_000 ? canvas.toDataURL('image/jpeg', 0.85) : pngUrl);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function downloadInvoiceHtml(challanId: string) {
+  const invoiceEl = document.getElementById('printable-family-invoice');
+  if (!invoiceEl) return;
+  const challan =
+    state.feeChallans.find((c) => c.id === challanId) ||
+    state.feeLockNotice?.challans.find((c) => c.id === challanId);
+  const fileTag = (challan?.challanNo || challanId).replace(/[^A-Za-z0-9_-]/g, '_');
+  const htmlDoc = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Family Invoice - ${fileTag}</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;padding:24px;}@media print{body{background:#fff;padding:0;}}</style>
+</head>
+<body>
+<div style="max-width:740px;margin:0 auto;">${invoiceEl.outerHTML}</div>
+</body>
+</html>`;
+  const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Family_Invoice_${fileTag}.html`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('Family Invoice downloaded');
+}
+
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   try {
     localStorage.setItem(
@@ -322,6 +471,9 @@ async function api(path: string, opts: RequestInit = {}) {
     if (!state.isOnline) {
       state.isOnline = true;
     }
+    if (resp.status === 403 && data?.feeLocked && data?.feeNotice && path !== '/api/auth/login' && authToken) {
+      handleForcedFeeLock(data.feeNotice as StudentFeeLockNotice);
+    }
     if (resp.status === 403 && data?.schoolLocked && path !== '/api/auth/login' && authToken) {
       const wasAdmin = state.currentUser.role === 'admin' || data.blockedRole === 'admin';
       handleForcedSchoolLock({
@@ -365,6 +517,12 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.classes = w.classes || [];
   state.classIncharges = w.classIncharges || [];
   state.subjectClasses = w.subjectClasses || [];
+  state.enabledSections = w.enabledSections || [];
+  state.timetableSlots = w.timetableSlots || [];
+  state.bankAccounts = w.bankAccounts || [];
+  state.feeChallans = w.feeChallans || [];
+  state.schoolLogo = w.schoolLogo ?? payload.user.schoolLogo ?? undefined;
+  if (w.platformLaunchDate) state.platformLaunchDate = w.platformLaunchDate;
   if (w.yearAnalytics) {
     state.yearAnalytics = w.yearAnalytics;
   } else if (payload.user.role !== 'admin') {
@@ -432,6 +590,12 @@ async function callOrQueueMutation(
           classes: state.classes,
           classIncharges: state.classIncharges,
           subjectClasses: state.subjectClasses,
+          enabledSections: state.enabledSections,
+          timetableSlots: state.timetableSlots,
+          bankAccounts: state.bankAccounts,
+          feeChallans: state.feeChallans,
+          schoolLogo: state.schoolLogo,
+          platformLaunchDate: state.platformLaunchDate,
           yearAnalytics: state.yearAnalytics,
           studentYearSummary: state.studentYearSummary,
           studentLeaveQuota: state.studentLeaveQuota,
@@ -470,6 +634,12 @@ async function callOrQueueMutation(
           classes: state.classes,
           classIncharges: state.classIncharges,
           subjectClasses: state.subjectClasses,
+          enabledSections: state.enabledSections,
+          timetableSlots: state.timetableSlots,
+          bankAccounts: state.bankAccounts,
+          feeChallans: state.feeChallans,
+          schoolLogo: state.schoolLogo,
+          platformLaunchDate: state.platformLaunchDate,
           yearAnalytics: state.yearAnalytics,
           studentYearSummary: state.studentYearSummary,
           studentLeaveQuota: state.studentLeaveQuota,
@@ -632,6 +802,8 @@ function connectWs() {
         type?: string;
         error?: string;
         schoolLocked?: boolean;
+        feeLocked?: boolean;
+        feeNotice?: StudentFeeLockNotice | null;
         workspace?: Record<string, unknown>;
         user?: UserProfile;
         pushAlert?: {
@@ -642,6 +814,14 @@ function connectWs() {
           targetUserIds?: string[];
         } | null;
       };
+      if (msg.type === 'fee:locked' && msg.feeNotice) {
+        handleForcedFeeLock(msg.feeNotice);
+        return;
+      }
+      if (msg.type === 'account:reset') {
+        handleAccountResetForced(msg.error || 'Your account was reset by School Admin.');
+        return;
+      }
       if (msg.type === 'school:locked') {
         const wasAdmin = state.currentUser.role === 'admin';
         handleForcedSchoolLock({
@@ -754,6 +934,8 @@ function render() {
   const focusAction = activeEl?.dataset?.action;
   const preserveFocus =
     focusAction === 'dir-search' ||
+    focusAction === 'fee-search' ||
+    focusAction === 'scholarship-percent-input' ||
     focusAction === 'analytics-student-search' ||
     focusAction === 'registry-class-search' ||
     focusAction === 'inspect-student-search' ||
@@ -827,6 +1009,14 @@ async function handleSignOut() {
   state.loginPassword = '';
   state.loginError = null;
   state.schoolLockNotice = null;
+  state.feeLockNotice = null;
+  state.postLoginOnboardingOpen = false;
+  state.invoiceChallanId = null;
+  state.scholarshipModalChallanId = null;
+  state.editFeeModalChallanId = null;
+  state.openFeeMenuId = null;
+  state.timetableModalOpen = false;
+  state.editingTimetableSlot = null;
   state.passwordModalUser = null;
   state.lockingSchool = null;
   state.editingSchool = null;
@@ -866,6 +1056,7 @@ function bindEvents() {
     state.loginPassword = password;
     state.loginError = null;
     state.schoolLockNotice = null;
+    state.feeLockNotice = null;
     state.busyAction = 'login';
     render();
     const schoolId = state.selectedLoginSchoolId || undefined;
@@ -881,6 +1072,7 @@ function bindEvents() {
       alertedNotifIds.clear();
       state.loginError = null;
       state.schoolLockNotice = null;
+      state.feeLockNotice = null;
       state.loginUserId = '';
       state.loginPassword = '';
       state.matchingSchoolsForLogin = [];
@@ -894,6 +1086,7 @@ function bindEvents() {
       state.studentTab = 'today';
       state.superAdminTab = 'schools';
       applyWorkspace(res.data);
+      maybeOpenPostLoginOnboarding(res.data.user.id);
       render();
       void bindActiveDeviceUser(res.data.user.id);
       if (res.data.user.role === 'admin' && !state.yearAnalytics) {
@@ -904,6 +1097,11 @@ function bindEvents() {
       }
       connectWs();
       void pollDeviceNotifications();
+    } else if (res.status === 403 && res.data?.feeLocked && res.data?.feeNotice) {
+      state.feeLockNotice = res.data.feeNotice as StudentFeeLockNotice;
+      state.schoolLockNotice = null;
+      state.loginError = null;
+      render();
     } else if (res.status === 403 && res.data?.schoolLocked) {
       state.schoolLockNotice = {
         schoolName: res.data.schoolName || 'School Portal',
@@ -911,6 +1109,7 @@ function bindEvents() {
         isAdmin: res.data.blockedRole === 'admin',
         isExpired: Boolean(res.data.schoolExpired),
       };
+      state.feeLockNotice = null;
       state.loginError = null;
       render();
     } else if (res.data?.requiresSchoolSelection) {
@@ -962,6 +1161,7 @@ function bindEvents() {
       state.showLoginPassword = false;
       state.showSplash = false;
       applyWorkspace(res.data);
+      maybeOpenPostLoginOnboarding(res.data.user.id);
       render();
       void bindActiveDeviceUser(res.data.user.id);
       if (res.data.user.role === 'admin' && !state.yearAnalytics) {
@@ -1243,14 +1443,12 @@ function bindEvents() {
     const act = el.dataset.action;
     if (act === 'skip-splash') {
       el.onclick = () => {
-        if (splashTimer !== null) window.clearTimeout(splashTimer);
         localStorage.setItem('markit_onboarding_done', '1');
         state.showSplash = false;
         render();
       };
     } else if (act === 'next-onboarding') {
       el.onclick = () => {
-        if (splashTimer !== null) window.clearTimeout(splashTimer);
         if ((state.onboardingSlide || 0) < 3) {
           state.onboardingSlide = (state.onboardingSlide || 0) + 1;
         } else {
@@ -1261,8 +1459,22 @@ function bindEvents() {
       };
     } else if (act === 'prev-onboarding') {
       el.onclick = () => {
-        if (splashTimer !== null) window.clearTimeout(splashTimer);
         state.onboardingSlide = Math.max(0, (state.onboardingSlide || 0) - 1);
+        render();
+      };
+    } else if (act === 'skip-post-onboarding') {
+      el.onclick = () => {
+        markPostLoginOnboardingDone();
+        render();
+      };
+    } else if (act === 'next-post-onboarding') {
+      el.onclick = () => {
+        state.postLoginSlide = (state.postLoginSlide || 0) + 1;
+        render();
+      };
+    } else if (act === 'prev-post-onboarding') {
+      el.onclick = () => {
+        state.postLoginSlide = Math.max(0, (state.postLoginSlide || 0) - 1);
         render();
       };
     } else if (act === 'refresh-superadmin') {
@@ -1632,6 +1844,120 @@ function bindEvents() {
         state.teacherReviewStage = false;
         render();
       };
+    } else if (act === 'upload-school-logo') {
+      el.onchange = async () => {
+        const inputEl = el as HTMLInputElement;
+        const file = inputEl.files?.[0];
+        if (!file) return;
+        state.busyAction = 'upload-logo';
+        render();
+        try {
+          const logoUrl = await resizeImageToDataUrl(file);
+          const res = await api('/api/admin/school-logo', {
+            method: 'POST',
+            body: JSON.stringify({ logoUrl }),
+          });
+          if (res.ok) {
+            state.schoolLogo = res.data.schoolLogo;
+            state.currentUser = { ...state.currentUser, schoolLogo: res.data.schoolLogo };
+            await reloadWorkspace();
+            showToast('Custom school logo saved!');
+          } else {
+            showToast(res.data?.error || 'Could not save school logo');
+          }
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to process image');
+        } finally {
+          inputEl.value = '';
+          state.busyAction = null;
+          render();
+        }
+      };
+    } else if (act === 'reset-school-logo') {
+      el.onclick = async () => {
+        state.busyAction = 'upload-logo';
+        render();
+        const res = await api('/api/admin/school-logo', {
+          method: 'POST',
+          body: JSON.stringify({ logoUrl: null }),
+        });
+        state.busyAction = null;
+        if (res.ok) {
+          state.schoolLogo = undefined;
+          state.currentUser = { ...state.currentUser, schoolLogo: undefined };
+          await reloadWorkspace();
+          showToast('School logo reset to default');
+        } else {
+          render();
+          showToast(res.data?.error || 'Could not reset logo');
+        }
+      };
+    } else if (act === 'section-grade-filter') {
+      el.onchange = () => {
+        state.sectionGradeFilter = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'timetable-grade-filter') {
+      el.onchange = () => {
+        state.timetableGradeFilter = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'open-timetable-modal') {
+      el.onclick = () => {
+        state.editingTimetableSlot = null;
+        state.timetableModalOpen = true;
+        render();
+      };
+    } else if (act === 'close-timetable-modal') {
+      el.onclick = () => {
+        state.editingTimetableSlot = null;
+        state.timetableModalOpen = false;
+        render();
+      };
+    } else if (act === 'fee-launch-scope') {
+      el.onchange = () => {
+        state.feeLaunchScope = (el as HTMLSelectElement).value as PortalState['feeLaunchScope'];
+        render();
+      };
+    } else if (act === 'fee-search') {
+      el.oninput = () => {
+        state.feeSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'fee-status-filter') {
+      el.onchange = () => {
+        state.feeStatusFilter = (el as HTMLSelectElement).value as PortalState['feeStatusFilter'];
+        render();
+      };
+    } else if (act === 'fee-class-filter') {
+      el.onchange = () => {
+        state.feeClassFilter = (el as HTMLSelectElement).value || 'All';
+        render();
+      };
+    } else if (act === 'close-scholarship-modal') {
+      el.onclick = () => {
+        state.scholarshipModalChallanId = null;
+        render();
+      };
+    } else if (act === 'scholarship-percent-input') {
+      el.oninput = () => {
+        state.scholarshipPreviewPercent = Math.max(0, Math.min(100, Number((el as HTMLInputElement).value) || 0));
+        render();
+      };
+    } else if (act === 'close-edit-fee-modal') {
+      el.onclick = () => {
+        state.editFeeModalChallanId = null;
+        render();
+      };
+    } else if (act === 'close-invoice-modal') {
+      el.onclick = () => {
+        state.invoiceChallanId = null;
+        render();
+      };
+    } else if (act === 'print-invoice') {
+      el.onclick = () => {
+        window.print();
+      };
     }
   });
 
@@ -1935,7 +2261,7 @@ function bindEvents() {
       });
       if (res.ok) {
         await reloadWorkspace();
-        showToast('Leave accepted & attendance marked Present');
+        showToast('Leave accepted & attendance marked as Leave (L)');
       } else {
         showToast(res.data?.error || 'Could not accept leave');
       }
@@ -2087,11 +2413,487 @@ function bindEvents() {
     el.onclick = () => {
       const idx = Number(el.dataset.onboardingDot);
       if (!Number.isNaN(idx)) {
-        if (splashTimer !== null) window.clearTimeout(splashTimer);
         state.onboardingSlide = Math.max(0, Math.min(3, idx));
         render();
       }
     };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-post-onboard-dot]').forEach((el) => {
+    el.onclick = () => {
+      const idx = Number(el.dataset.postOnboardDot);
+      if (!Number.isNaN(idx)) {
+        state.postLoginSlide = Math.max(0, idx);
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-leave-preset]').forEach((el) => {
+    el.onclick = () => {
+      const dateStr = el.dataset.leavePreset;
+      if (!dateStr) return;
+      const form = document.getElementById('student-leave-form') as HTMLFormElement | null;
+      const fromInput = form?.querySelector<HTMLInputElement>('input[name="fromDate"]');
+      const toInput = form?.querySelector<HTMLInputElement>('input[name="toDate"]');
+      if (fromInput) fromInput.value = dateStr;
+      if (toInput) toInput.value = dateStr;
+    };
+  });
+
+  document.getElementById('school-logo-url-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const logoUrl = String(fd.get('logoUrl') || '').trim();
+    if (!logoUrl) return;
+    state.busyAction = 'upload-logo';
+    render();
+    const res = await api('/api/admin/school-logo', {
+      method: 'POST',
+      body: JSON.stringify({ logoUrl }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.schoolLogo = res.data.schoolLogo;
+      state.currentUser = { ...state.currentUser, schoolLogo: res.data.schoolLogo };
+      await reloadWorkspace();
+      showToast('Custom school logo URL saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not update school logo');
+    }
+  });
+
+  document.getElementById('swap-incharge-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const codeA = String(fd.get('codeA') || '').trim();
+    const codeB = String(fd.get('codeB') || '').trim();
+    if (!codeA || !codeB) return;
+    state.busyAction = 'swap-incharge';
+    render();
+    const res = await api('/api/admin/incharge/swap', {
+      method: 'POST',
+      body: JSON.stringify({ codeA, codeB }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Swapped Class Teachers (${codeA} ↔ ${codeB})`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not swap class teachers');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-section]').forEach((el) => {
+    el.onclick = async () => {
+      const gradeCode = el.dataset.toggleSection;
+      const sectionLetter = el.dataset.sectionLetter;
+      const active = el.dataset.nextActive === 'true';
+      if (!gradeCode || !sectionLetter) return;
+      const res = await api('/api/admin/sections', {
+        method: 'POST',
+        body: JSON.stringify({ gradeCode, sectionLetter, active }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Section ${sectionLetter} ${active ? 'enabled' : 'disabled'}`);
+      } else {
+        showToast(res.data?.error || 'Could not update section');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-student-section]').forEach((el) => {
+    el.onchange = async () => {
+      const studentId = el.dataset.studentSection;
+      const sectionLetter = el.value;
+      if (!studentId || !sectionLetter) return;
+      const res = await api('/api/admin/students/assign-section', {
+        method: 'POST',
+        body: JSON.stringify({ studentId, sectionLetter }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`${studentId} moved to Section ${res.data.sectionCode}`);
+      } else {
+        showToast(res.data?.error || 'Could not assign section');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reset-account]').forEach((el) => {
+    el.onclick = async () => {
+      const targetId = el.dataset.resetAccount;
+      if (!targetId) return;
+      const res = await api(`/api/admin/users/${encodeURIComponent(targetId)}/reset-account`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.ok && res.data) {
+        state.issuedCred = {
+          id: res.data.user.id,
+          name: res.data.user.name || '(Blank — Reset ID)',
+          className: res.data.user.className || '',
+          password: res.data.issuedPassword,
+        };
+        await reloadWorkspace();
+        showToast(`ID ${res.data.user.id} wiped & reset (Password: ${res.data.issuedPassword})`);
+      } else {
+        showToast(res.data?.error || 'Could not reset ID');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-edit-timetable-slot]').forEach((el) => {
+    el.onclick = () => {
+      const slotId = el.dataset.editTimetableSlot;
+      const found = state.timetableSlots.find((t) => t.id === slotId);
+      if (found) {
+        state.editingTimetableSlot = found;
+        state.timetableModalOpen = true;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-timetable-slot]').forEach((el) => {
+    el.onclick = async () => {
+      const slotId = el.dataset.deleteTimetableSlot;
+      if (!slotId) return;
+      const res = await api(`/api/admin/timetable/${encodeURIComponent(slotId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Timetable slot removed');
+      } else {
+        showToast(res.data?.error || 'Could not delete timetable slot');
+      }
+    };
+  });
+
+  document.getElementById('timetable-slot-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const id = fd.get('id') ? String(fd.get('id')) : undefined;
+    const className = String(fd.get('className') || 'Nursery');
+    const periodNumber = Number(fd.get('periodNumber') || 1);
+    const isBreak = form.querySelector<HTMLInputElement>('input[name="isBreak"]')?.checked ?? false;
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const teacherId = String(fd.get('teacherId') || '').trim() || undefined;
+    const startTime = String(fd.get('startTime') || '').trim();
+    const endTime = String(fd.get('endTime') || '').trim();
+    const room = String(fd.get('room') || '').trim() || undefined;
+    state.busyAction = 'save-timetable';
+    render();
+    const res = await api('/api/admin/timetable', {
+      method: 'POST',
+      body: JSON.stringify({
+        id,
+        className,
+        periodNumber,
+        isBreak,
+        subjectName,
+        teacherId,
+        startTime,
+        endTime,
+        room,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.timetableModalOpen = false;
+      state.editingTimetableSlot = null;
+      state.timetableGradeFilter = className;
+      await reloadWorkspace();
+      showToast('Timetable slot saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save timetable slot');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-bank-preset]').forEach((el) => {
+    el.onclick = () => {
+      const prov = el.dataset.bankPreset || 'easypaisa';
+      const label = el.dataset.bankLabel || 'Easypaisa';
+      const form = document.getElementById('bank-account-form') as HTMLFormElement | null;
+      const sel = form?.querySelector<HTMLSelectElement>('select[name="provider"]');
+      const nameInput = form?.querySelector<HTMLInputElement>('input[name="bankName"]');
+      if (sel) sel.value = prov;
+      if (nameInput) nameInput.value = label;
+    };
+  });
+
+  document.getElementById('bank-account-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'save-bank';
+    render();
+    const res = await api('/api/admin/banks', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: String(fd.get('provider') || 'easypaisa'),
+        bankName: String(fd.get('bankName') || '').trim(),
+        accountTitle: String(fd.get('accountTitle') || '').trim(),
+        accountNumber: String(fd.get('accountNumber') || '').trim(),
+        iban: String(fd.get('iban') || '').trim() || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Payment bank account added!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save bank account');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-bank]').forEach((el) => {
+    el.onclick = async () => {
+      const bankId = el.dataset.deleteBank;
+      if (!bankId) return;
+      const res = await api(`/api/admin/banks/${encodeURIComponent(bankId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Bank account removed');
+      } else {
+        showToast(res.data?.error || 'Could not remove bank account');
+      }
+    };
+  });
+
+  document.getElementById('launch-fees-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const scope = String(fd.get('scope') || state.feeLaunchScope || 'class');
+    const autoLockOnOverdue = form.querySelector<HTMLInputElement>('input[name="autoLockOnOverdue"]')?.checked ?? true;
+    state.busyAction = 'launch-fees';
+    render();
+    const res = await api('/api/admin/fees/launch', {
+      method: 'POST',
+      body: JSON.stringify({
+        scope,
+        className: fd.get('className') ? String(fd.get('className')) : undefined,
+        sectionCode: fd.get('sectionCode') ? String(fd.get('sectionCode')) : undefined,
+        studentId: fd.get('studentId') ? String(fd.get('studentId')) : undefined,
+        title: String(fd.get('title') || 'Monthly Tuition Fee').trim(),
+        monthLabel: String(fd.get('monthLabel') || '').trim(),
+        issueDate: String(fd.get('issueDate') || getTodayDateKey()),
+        dueDate: String(fd.get('dueDate') || ''),
+        tuitionFee: Number(fd.get('tuitionFee') || 0),
+        examFee: Number(fd.get('examFee') || 0),
+        otherFee: Number(fd.get('otherFee') || 0),
+        lateFine: Number(fd.get('lateFine') || 0),
+        autoLockOnOverdue,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Launched ${res.data.createdCount} Fee Challan(s)!`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not launch fees');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-fee-menu]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.toggleFeeMenu || null;
+      state.openFeeMenuId = state.openFeeMenuId === id ? null : id;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-scholarship-modal]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.openScholarshipModal || null;
+      const ch = state.feeChallans.find((c) => c.id === id);
+      state.openFeeMenuId = null;
+      state.scholarshipModalChallanId = id;
+      state.scholarshipPreviewPercent = ch?.scholarshipPercent ?? 0;
+      render();
+    };
+  });
+
+  document.getElementById('scholarship-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const challanId = form.dataset.challanId;
+    if (!challanId) return;
+    const fd = new FormData(form);
+    const scholarshipPercent = Math.max(0, Math.min(100, Number(fd.get('scholarshipPercent') || 0)));
+    const scholarshipReason = String(fd.get('scholarshipReason') || '').trim();
+    state.busyAction = 'save-scholarship';
+    render();
+    const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ scholarshipPercent, scholarshipReason }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.scholarshipModalChallanId = null;
+      await reloadWorkspace();
+      showToast(`${scholarshipPercent}% Scholarship applied! New Net Payable: Rs. ${res.data.challan.netAmount.toLocaleString()}`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not apply scholarship');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-edit-fee-modal]').forEach((el) => {
+    el.onclick = () => {
+      state.openFeeMenuId = null;
+      state.editFeeModalChallanId = el.dataset.openEditFeeModal || null;
+      render();
+    };
+  });
+
+  document.getElementById('edit-fee-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const challanId = form.dataset.challanId;
+    if (!challanId) return;
+    const fd = new FormData(form);
+    const autoLockOnOverdue = form.querySelector<HTMLInputElement>('input[name="autoLockOnOverdue"]')?.checked ?? true;
+    state.busyAction = 'save-edit-fee';
+    render();
+    const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: String(fd.get('title') || '').trim(),
+        issueDate: String(fd.get('issueDate') || ''),
+        dueDate: String(fd.get('dueDate') || ''),
+        tuitionFee: Number(fd.get('tuitionFee') || 0),
+        examFee: Number(fd.get('examFee') || 0),
+        otherFee: Number(fd.get('otherFee') || 0),
+        lateFine: Number(fd.get('lateFine') || 0),
+        status: String(fd.get('status') || 'Unpaid'),
+        autoLockOnOverdue,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.editFeeModalChallanId = null;
+      await reloadWorkspace();
+      showToast('Fee challan updated!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not update fee challan');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-fee-mark-status]').forEach((el) => {
+    el.onclick = async () => {
+      const challanId = el.dataset.feeMarkStatus;
+      const nextStatus = el.dataset.nextStatus;
+      if (!challanId || !nextStatus) return;
+      state.openFeeMenuId = null;
+      const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Fee challan marked ${nextStatus}`);
+      } else {
+        showToast(res.data?.error || 'Could not update fee status');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-fee-lock-student]').forEach((el) => {
+    el.onclick = async () => {
+      const studentId = el.dataset.feeLockStudent;
+      const locked = el.dataset.nextLocked === 'true';
+      if (!studentId) return;
+      state.openFeeMenuId = null;
+      const res = await api(`/api/admin/students/${encodeURIComponent(studentId)}/fee-lock`, {
+        method: 'POST',
+        body: JSON.stringify({ locked }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`${studentId} portal ${locked ? 'locked for pending fee' : 'unlocked'}`);
+      } else {
+        showToast(res.data?.error || 'Could not update fee lock');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-invoice]').forEach((el) => {
+    el.onclick = () => {
+      state.openFeeMenuId = null;
+      state.invoiceChallanId = el.dataset.openInvoice || null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-invoice]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.downloadInvoice;
+      if (id) downloadInvoiceHtml(id);
+    };
+  });
+
+  document.querySelectorAll<HTMLFormElement>('[data-submit-fee-proof]').forEach((form) => {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const challanId = form.dataset.submitFeeProof;
+      if (!challanId) return;
+      const fd = new FormData(form);
+      const bankProvider = String(fd.get('bankProvider') || 'easypaisa');
+      const paymentReference = String(fd.get('paymentReference') || '').trim();
+      if (!paymentReference) return;
+      const res = await api(`/api/student/fees/${encodeURIComponent(challanId)}/submit-proof`, {
+        method: 'POST',
+        body: JSON.stringify({ bankProvider, paymentReference }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Payment proof sent to Principal for verification!');
+      } else {
+        showToast(res.data?.error || 'Could not submit payment proof');
+      }
+    };
+  });
+
+  document.getElementById('lockscreen-fee-proof-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.feeLockNotice) return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const challanId = String(fd.get('challanId') || '').trim();
+    const bankProvider = String(fd.get('bankProvider') || 'easypaisa');
+    const paymentReference = String(fd.get('paymentReference') || '').trim();
+    if (!challanId || !paymentReference) return;
+    state.busyAction = 'lockscreen-proof';
+    render();
+    const res = await api(`/api/student/fees/${encodeURIComponent(challanId)}/submit-proof`, {
+      method: 'POST',
+      body: JSON.stringify({
+        studentId: state.feeLockNotice.studentId,
+        schoolId: state.selectedLoginSchoolId || undefined,
+        bankProvider,
+        paymentReference,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.challan) {
+      state.feeLockNotice = {
+        ...state.feeLockNotice,
+        challans: state.feeLockNotice.challans.map((c) =>
+          c.id === challanId ? { ...c, ...res.data.challan } : c
+        ),
+      };
+      showToast('Payment TRX sent to Principal! Portal unlocks once verified.');
+    } else {
+      showToast(res.data?.error || 'Could not submit TRX proof');
+    }
+    render();
   });
 
   document.querySelectorAll<HTMLElement>('[data-open-lock-school]').forEach((el) => {
@@ -2403,7 +3205,6 @@ async function bootstrap() {
     if (state.isOnline) {
       await reloadWorkspace();
       if (state.isAuthenticated) {
-        if (splashTimer !== null) window.clearTimeout(splashTimer);
         state.showSplash = false;
         void bindActiveDeviceUser(state.currentUser.id);
         if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
@@ -2420,7 +3221,6 @@ async function bootstrap() {
       const cached = loadCachedWorkspaceForRememberedUser();
       if (cached) {
         applyWorkspace(cached);
-        if (splashTimer !== null) window.clearTimeout(splashTimer);
         state.showSplash = false;
       }
     }

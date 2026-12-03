@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import {
   getTodayDateKey,
+  PLATFORM_LAUNCH_DATE,
   type SchoolPlanType,
   type SchoolTenant,
+  type StudentFeeLockNotice,
   type SuperAdminOverviewPayload,
   type UserNotification,
   type UserProfile,
@@ -177,7 +179,8 @@ export class MarkItMultiTenantManager {
             superAdmin: parsedReg.superAdmin,
             schools: parsedReg.schools,
           };
-          if (!this.registry.schools.some((s) => s.id === DEFAULT_PRIMARY_SCHOOL_ID)) {
+          const mainSchool = this.registry.schools.find((s) => s.id === DEFAULT_PRIMARY_SCHOOL_ID);
+          if (!mainSchool) {
             const primaryStore = this.getSchoolStore(DEFAULT_PRIMARY_SCHOOL_ID);
             const adminRec = primaryStore?.getAdminUser();
             this.registry.schools.unshift({
@@ -190,11 +193,29 @@ export class MarkItMultiTenantManager {
               startsAt: new Date().toISOString(),
               expiresAt: null,
               isLocked: false,
-              maxStudents: 500,
-              maxTeachers: 50,
+              maxStudents: 3900,
+              maxTeachers: 100,
               createdAt: new Date().toISOString(),
+              logoUrl: primaryStore?.getSchoolLogo(),
             });
             this.saveRegistry();
+          } else {
+            let regChanged = false;
+            if ((mainSchool.maxStudents || 0) < 3900) {
+              mainSchool.maxStudents = 3900;
+              regChanged = true;
+            }
+            if ((mainSchool.maxTeachers || 0) < 100) {
+              mainSchool.maxTeachers = 100;
+              regChanged = true;
+            }
+            const primaryStore = this.getSchoolStore(DEFAULT_PRIMARY_SCHOOL_ID);
+            const logo = primaryStore?.getSchoolLogo();
+            if (logo && mainSchool.logoUrl !== logo) {
+              mainSchool.logoUrl = logo;
+              regChanged = true;
+            }
+            if (regChanged) this.saveRegistry();
           }
           return;
         }
@@ -301,9 +322,10 @@ export class MarkItMultiTenantManager {
           startsAt: nowIso,
           expiresAt: null,
           isLocked: false,
-          maxStudents: 500,
-          maxTeachers: 50,
+          maxStudents: 3900,
+          maxTeachers: 100,
           createdAt: nowIso,
+          logoUrl: primaryStore.getSchoolLogo(),
         },
       ],
     };
@@ -379,7 +401,7 @@ export class MarkItMultiTenantManager {
   }
 
   public toSchoolUserProfile(user: StoredUserRecord, tenant: SchoolTenant): UserProfile {
-    const display = user.nickname || user.name;
+    const display = user.nickname || user.name || user.id;
     const parts = display.replace(/^(Sir|Ms\.|Mr\.|Ustadh)\s+/i, '').trim().split(/\s+/);
     const initials =
       parts
@@ -387,6 +409,10 @@ export class MarkItMultiTenantManager {
         .map((p) => p[0] || '')
         .join('')
         .toUpperCase() || 'MK';
+    const storeLogo = this.getSchoolStore(tenant.id)?.getSchoolLogo() || tenant.logoUrl;
+    const secLabel = user.sectionCode
+      ? `${user.className} · Section ${user.sectionCode}`
+      : user.className;
 
     return {
       id: user.id,
@@ -400,20 +426,22 @@ export class MarkItMultiTenantManager {
           ? `Principal · ${tenant.name}`
           : user.role === 'teacher'
           ? `${user.subjectDetails || user.subject || 'Faculty'} Teacher`
-          : `${user.className} · ${user.id}`,
+          : `${secLabel} · ${user.id}`,
       subtitle:
         user.role === 'admin'
           ? `${tenant.name} (${tenant.code})`
           : user.role === 'teacher'
           ? `${tenant.name} · ${user.subjectDetails || user.subject || 'Faculty'}`
-          : `${tenant.name} · ${user.className}`,
+          : `${tenant.name} · ${secLabel}`,
       className: user.className,
       sectionCode: user.sectionCode,
+      sectionLabel: secLabel,
       initials,
       campusCode: tenant.code,
       campusName: tenant.name,
       schoolId: tenant.id,
       schoolName: tenant.name,
+      schoolLogo: storeLogo,
       schoolExpiresAt: tenant.expiresAt,
     };
   }
@@ -427,6 +455,10 @@ export class MarkItMultiTenantManager {
     classIncharges: [];
     subjectClasses: [];
     teacherAllocations: [];
+    enabledSections: [];
+    timetableSlots: [];
+    bankAccounts: [];
+    feeChallans: [];
     leaveRequests: [];
     passwordResetRequests: [];
     auditEvents: [];
@@ -434,6 +466,7 @@ export class MarkItMultiTenantManager {
     broadcastSentAt: null;
     notifications: UserNotification[];
     directory: [];
+    platformLaunchDate: string;
     superAdminOverview: SuperAdminOverviewPayload;
   } {
     return {
@@ -445,6 +478,10 @@ export class MarkItMultiTenantManager {
       classIncharges: [],
       subjectClasses: [],
       teacherAllocations: [],
+      enabledSections: [],
+      timetableSlots: [],
+      bankAccounts: [],
+      feeChallans: [],
       leaveRequests: [],
       passwordResetRequests: [],
       auditEvents: [],
@@ -452,6 +489,7 @@ export class MarkItMultiTenantManager {
       broadcastSentAt: null,
       notifications: [],
       directory: [],
+      platformLaunchDate: PLATFORM_LAUNCH_DATE,
       superAdminOverview: this.getSuperAdminOverview(),
     };
   }
@@ -513,6 +551,7 @@ export class MarkItMultiTenantManager {
     | { kind: 'superadmin' }
     | { kind: 'school_user'; tenant: SchoolTenant; store: MarkItStore; user: StoredUserRecord }
     | { kind: 'blocked'; tenant: SchoolTenant; userRole: UserRole; expired: boolean; error: string }
+    | { kind: 'fee_blocked'; tenant: SchoolTenant; feeNotice: StudentFeeLockNotice }
     | {
         kind: 'disambiguate';
         matchingSchools: Array<{ id: string; code: string; name: string }>;
@@ -547,6 +586,10 @@ export class MarkItMultiTenantManager {
           expired: block.expired,
           error: block.reason || 'School portal is locked.',
         };
+      }
+      const feeNotice = store.getStudentFeeLockStatus(user);
+      if (feeNotice) {
+        return { kind: 'fee_blocked', tenant, feeNotice };
       }
       store.authenticateUser(cleanId, cleanPwd, { deferSave: false });
       return { kind: 'school_user', tenant, store, user };
@@ -595,6 +638,10 @@ export class MarkItMultiTenantManager {
         expired: single.block.expired,
         error: single.block.reason || 'School portal is locked.',
       };
+    }
+    const feeNotice = single.store.getStudentFeeLockStatus(single.user);
+    if (feeNotice) {
+      return { kind: 'fee_blocked', tenant: single.tenant, feeNotice };
     }
     // Persist activation if needed
     single.store.authenticateUser(cleanId, cleanPwd, { deferSave: false });
@@ -795,6 +842,31 @@ export class MarkItMultiTenantManager {
       }
     }
     if (changed) this.saveGlobalSessions();
+  }
+
+  public evictSingleSchoolUserSessions(schoolId: string, userId: string) {
+    const targetLower = userId.trim().toLowerCase();
+    let changed = false;
+    for (const [tok, sess] of Object.entries(this.sessionsState.sessions)) {
+      if (sess.schoolId === schoolId && sess.userId.toLowerCase() === targetLower) {
+        delete this.sessionsState.sessions[tok];
+        changed = true;
+      }
+    }
+    for (const [devId, binding] of Object.entries(this.sessionsState.deviceBindings)) {
+      if (binding.schoolId === schoolId && binding.userId.toLowerCase() === targetLower) {
+        delete this.sessionsState.deviceBindings[devId];
+        changed = true;
+      }
+    }
+    if (changed) this.saveGlobalSessions();
+  }
+
+  public updateSchoolLogo(schoolId: string, logoUrl?: string) {
+    const tenant = this.getSchoolById(schoolId);
+    if (!tenant) return;
+    tenant.logoUrl = logoUrl || undefined;
+    this.saveRegistry();
   }
 
   public evictAllSchoolSessions(schoolId: string) {
