@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  type AnnouncementAudience,
   type AttendanceStatus,
   type BankProvider,
   DEFAULT_RELATIVE_PASSWORD,
@@ -28,6 +29,7 @@ export interface PushAlertPayload {
   title: string;
   body: string;
   targetRole?: UserRole;
+  targetRoles?: UserRole[];
   targetUserIds?: string[];
 }
 
@@ -53,26 +55,18 @@ export interface ApiContext {
   storageMode?: string;
 }
 
-async function ensureVapidKeys(store: MarkItStore): Promise<VapidKeyPair> {
-  const existing = store.getVapidKeys();
-  if (existing?.publicKey && existing.privateKeyJwk && existing.publicKeyJwk) {
-    return existing;
-  }
-  const created = await generateVapidKeys();
-  store.setVapidKeys(created);
-  return created;
-}
-
 async function deliverWebPushForAlert(
+  manager: MarkItMultiTenantManager,
   store: MarkItStore,
   pushAlert: PushAlertPayload
 ): Promise<{ sent: number; failed: number; total: number }> {
   const subs = store.getMatchingPushSubscriptions({
     targetRole: pushAlert.targetRole,
+    targetRoles: pushAlert.targetRoles,
     targetUserIds: pushAlert.targetUserIds,
   });
   if (!subs.length) return { sent: 0, failed: 0, total: 0 };
-  const vapidKeys = await ensureVapidKeys(store);
+  const vapidKeys = await manager.getOrCreateVapidKeys();
   const expiredEndpoints: string[] = [];
   let sent = 0;
   let failed = 0;
@@ -171,6 +165,8 @@ export function toUserProfile(
     schoolName,
     schoolLogo: schoolLogoOverride !== undefined ? schoolLogoOverride : tenant?.logoUrl,
     schoolExpiresAt: tenant?.expiresAt ?? null,
+    mustSetupProfile: Boolean(u.mustSetupProfile),
+    email: u.email || (u.role === 'admin' ? tenant?.adminEmail : undefined),
   };
 }
 
@@ -180,6 +176,7 @@ export function doesPushMatchUser(
 ): boolean {
   if (!pushAlert) return false;
   if (pushAlert.targetRole && pushAlert.targetRole === user.role) return true;
+  if (pushAlert.targetRoles && pushAlert.targetRoles.includes(user.role)) return true;
   if (pushAlert.targetUserIds && pushAlert.targetUserIds.length > 0) {
     const lowerId = user.id.toLowerCase();
     return pushAlert.targetUserIds.some((id) => id.toLowerCase() === lowerId);
@@ -239,7 +236,7 @@ export function buildCorsHeaders(
       'Access-Control-Allow-Origin': origin,
       Vary: 'Origin',
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Gmail-Authorization, X-Gmail-Sender',
     };
   }
   return {};
@@ -274,6 +271,20 @@ function extractBearerToken(req: Request): string | null {
   const header = req.headers.get('authorization');
   if (!header || !header.startsWith('Bearer ')) return null;
   return header.slice(7).trim() || null;
+}
+
+function extractGmailSenderHeaders(req: Request): {
+  gmailAccessToken?: string;
+  gmailFromEmail?: string;
+} {
+  const rawAuth = req.headers.get('x-gmail-authorization') || '';
+  const gmailAccessToken = rawAuth.startsWith('Bearer ')
+    ? rawAuth.slice(7).trim() || undefined
+    : rawAuth.trim() || undefined;
+  const rawSender = req.headers.get('x-gmail-sender')?.trim();
+  const gmailFromEmail =
+    rawSender && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawSender) ? rawSender : undefined;
+  return { gmailAccessToken, gmailFromEmail };
 }
 
 type AuthenticatedContext =
@@ -398,7 +409,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   ) => {
     ctx.broadcastWorkspaceSync(schoolId, eventSummary, pushAlert);
     if (pushAlert) {
-      const task = deliverWebPushForAlert(store, pushAlert).catch(() => undefined);
+      const task = deliverWebPushForAlert(manager, store, pushAlert).catch(() => undefined);
       if (ctx.scheduleBackgroundTask) {
         ctx.scheduleBackgroundTask(task);
       }
@@ -445,10 +456,10 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     }>(req);
     const { userId, password, schoolId, dateKey, deviceId } = body;
     if (!userId || !password || typeof userId !== 'string' || typeof password !== 'string') {
-      return jsonResponse({ error: 'User ID and password are required.' }, 400, cors);
+      return jsonResponse({ error: 'Email or User ID and password are required.' }, 400, cors);
     }
 
-    const result = manager.authenticateLogin({
+    const result = await manager.authenticateLoginAsync({
       userId,
       password,
       schoolId: typeof schoolId === 'string' && schoolId.trim() ? schoolId.trim() : undefined,
@@ -456,8 +467,25 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
 
     if (result.kind === 'invalid') {
       return jsonResponse(
-        { error: 'Incorrect User ID or password. Check with Admin or tap Forgot Password.' },
+        { error: 'Incorrect Email/User ID or password. Check with Admin or tap Forgot Password.' },
         401,
+        cors
+      );
+    }
+
+    if (result.kind === 'otp_required') {
+      return jsonResponse(
+        {
+          requiresOtp: true,
+          schoolId: result.tenant.id,
+          schoolName: result.tenant.name,
+          email: result.email,
+          maskedEmail: result.maskedEmail,
+          deliveredLive: result.deliveredLive,
+          provider: result.provider,
+          message: `Verification OTP sent to ${result.maskedEmail}. Enter the 6-digit code and set your custom password.`,
+        },
+        202,
         cors
       );
     }
@@ -552,6 +580,87 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     );
   }
 
+  if (method === 'POST' && path === '/api/auth/verify-admin-otp') {
+    const body = await readJsonBody<{
+      email?: string;
+      schoolId?: string;
+      otp?: string;
+      newPassword?: string;
+      confirmPassword?: string;
+      dateKey?: string;
+      deviceId?: string;
+    }>(req);
+    if (!body.email || !body.otp || !body.newPassword) {
+      return jsonResponse({ error: 'Email, OTP code, and new password are required.' }, 400, cors);
+    }
+    if (body.confirmPassword !== undefined && body.newPassword !== body.confirmPassword) {
+      return jsonResponse({ error: 'New password and confirm password do not match.' }, 400, cors);
+    }
+    const verified = manager.verifyAdminOtpAndSetPassword({
+      email: body.email,
+      schoolId: body.schoolId,
+      otp: body.otp,
+      newPassword: body.newPassword,
+    });
+    if ('error' in verified) {
+      return jsonResponse({ error: verified.error }, 400, cors);
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    const resolvedDate =
+      body.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(body.dateKey) ? body.dateKey : getTodayDateKey();
+    manager.saveSession({
+      token,
+      userId: verified.user.id,
+      role: verified.user.role,
+      schoolId: verified.tenant.id,
+      dateKey: resolvedDate,
+      deviceId: typeof body.deviceId === 'string' ? body.deviceId.trim() : undefined,
+      createdAt: Date.now(),
+    });
+    return jsonResponse(
+      {
+        token,
+        user: manager.toSchoolUserProfile(verified.user, verified.tenant),
+        workspace: verified.store.getWorkspaceForUser(verified.user, resolvedDate, undefined, {
+          includeYearAnalytics: false,
+        }),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/auth/resend-admin-otp') {
+    const body = await readJsonBody<{ email?: string; schoolId?: string }>(req);
+    if (!body.email) {
+      return jsonResponse({ error: 'Admin email is required.' }, 400, cors);
+    }
+    const gmail = extractGmailSenderHeaders(req);
+    const res = await manager.resendAdminOtp({
+      email: body.email,
+      schoolId: body.schoolId,
+      gmailAccessToken: gmail.gmailAccessToken,
+      gmailFromEmail: gmail.gmailFromEmail,
+    });
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    return jsonResponse(res, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/school/export-backup') {
+    const body = await readJsonBody<{ userId?: string; password?: string; schoolId?: string }>(req);
+    const res = manager.exportLockedSchoolBackup({
+      userId: String(body.userId || ''),
+      password: String(body.password || ''),
+      schoolId: body.schoolId,
+    });
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 403, cors);
+    }
+    return jsonResponse(res, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/auth/logout') {
     const auth = authenticateRequest(req, manager, cors, { allowFeeLocked: true });
     if (auth instanceof Response) return auth;
@@ -634,19 +743,22 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         ? body.planType
         : 'yearly';
 
-    const created = manager.createSchool({
+    const gmail = extractGmailSenderHeaders(req);
+    const created = await manager.createSchool({
       name: String(body.name || ''),
       code: typeof body.code === 'string' ? body.code : undefined,
-      principalName: String(body.principalName || ''),
-      adminId: String(body.adminId || ''),
-      adminPassword: String(body.adminPassword || ''),
-      adminEmail: typeof body.adminEmail === 'string' ? body.adminEmail : undefined,
+      principalName: typeof body.principalName === 'string' ? body.principalName : undefined,
+      adminId: typeof body.adminId === 'string' ? body.adminId : undefined,
+      adminPassword: typeof body.adminPassword === 'string' ? body.adminPassword : undefined,
+      adminEmail: String(body.adminEmail || ''),
       logoUrl: typeof body.logoUrl === 'string' ? body.logoUrl : undefined,
       planType,
       customDays: typeof body.customDays === 'number' ? body.customDays : undefined,
       maxStudents: typeof body.maxStudents === 'number' ? body.maxStudents : undefined,
       maxTeachers: typeof body.maxTeachers === 'number' ? body.maxTeachers : undefined,
       seedMode: body.seedMode === 'demo' ? 'demo' : 'empty',
+      gmailAccessToken: gmail.gmailAccessToken,
+      gmailFromEmail: gmail.gmailFromEmail,
     });
     if ('error' in created) {
       return jsonResponse({ error: created.error }, 400, cors);
@@ -654,6 +766,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(
       {
         school: created.school,
+        emailLog: created.emailLog,
         overview: manager.getSuperAdminOverview(),
       },
       200,
@@ -742,6 +855,20 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ emails: manager.getEmailLogs() }, 200, cors);
   }
 
+  const emailDeleteMatch = /^\/api\/superadmin\/emails\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && emailDeleteMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const emailId = decodeURIComponent(emailDeleteMatch[1]);
+    const ok = manager.deleteEmailLog(emailId);
+    if (!ok) {
+      return jsonResponse({ error: 'Email log not found.' }, 404, cors);
+    }
+    return jsonResponse({ ok: true, emails: manager.getEmailLogs() }, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/superadmin/emails/dispatch') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -756,25 +883,16 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!body.toEmail || !body.toEmail.includes('@')) {
       return jsonResponse({ error: 'Valid recipient email address is required.' }, 400, cors);
     }
-    const targetSchool = body.schoolId ? manager.getSchoolById(body.schoolId) : manager.getSchools()[0];
-    const schoolName = targetSchool?.name || 'MarkIt LMS School';
-    const schoolCode = targetSchool?.code || 'SCH-01';
-    const sent = manager.dispatchAccessEmail({
+    const gmail = extractGmailSenderHeaders(req);
+    const sent = await manager.sendCustomAccessEmail({
       toEmail: body.toEmail,
       recipientName: body.recipientName || 'School Administrator',
-      recipientRole: 'admin',
-      schoolName,
-      schoolCode,
-      subject: `🎓 Portal Access Credentials — ${schoolName}`,
-      bodySnippet: body.customMessage || `Access credentials dispatched for ${schoolName}. Log in to access classes and student portals.`,
-      loginUrl: `/?school=${targetSchool?.id || ''}`,
-      credentials: {
-        loginIdOrEmail: body.toEmail,
-        temporaryPassword: targetSchool ? DEFAULT_RELATIVE_PASSWORD : 'admin123',
-        schoolCode,
-      },
+      schoolId: body.schoolId,
+      customMessage: body.customMessage,
+      gmailAccessToken: gmail.gmailAccessToken,
+      gmailFromEmail: gmail.gmailFromEmail,
     });
-    return jsonResponse({ ok: true, email: sent }, 200, cors);
+    return jsonResponse({ ok: true, email: sent, emailLog: sent }, 200, cors);
   }
 
   // ==================== SCHOOL ACCOUNT / PROFILE ROUTES ====================
@@ -1011,6 +1129,75 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(result, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/admin/users/bulk') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+
+    const { role, className, count, startingNumber, password } = await readJsonBody<{
+      role?: 'student' | 'teacher';
+      className?: string;
+      count?: number;
+      startingNumber?: number;
+      password?: string;
+    }>(req);
+
+    if (!role || (role !== 'student' && role !== 'teacher')) {
+      return jsonResponse({ error: 'Valid role (student or teacher) is required.' }, 400, cors);
+    }
+    const cleanCount = Number(count);
+    if (!Number.isFinite(cleanCount) || cleanCount < 1 || cleanCount > 500) {
+      return jsonResponse({ error: 'Enter a valid count between 1 and 500.' }, 400, cors);
+    }
+    if (password && password.trim().length > 0 && password.trim().length < 4) {
+      return jsonResponse({ error: 'Default password must be at least 4 characters.' }, 400, cors);
+    }
+
+    const stats = auth.store.getStats();
+    if (
+      role === 'student' &&
+      auth.tenant.maxStudents > 0 &&
+      stats.studentCount + cleanCount > auth.tenant.maxStudents
+    ) {
+      return jsonResponse(
+        {
+          error: `Adding ${cleanCount} students exceeds school capacity (${stats.studentCount}/${auth.tenant.maxStudents}). Ask Super Admin to raise capacity or set 0 for Unlimited.`,
+        },
+        400,
+        cors
+      );
+    }
+    if (
+      role === 'teacher' &&
+      auth.tenant.maxTeachers > 0 &&
+      stats.teacherCount + cleanCount > auth.tenant.maxTeachers
+    ) {
+      return jsonResponse(
+        {
+          error: `Adding ${cleanCount} teachers exceeds school capacity (${stats.teacherCount}/${auth.tenant.maxTeachers}). Ask Super Admin to raise capacity or set 0 for Unlimited.`,
+        },
+        400,
+        cors
+      );
+    }
+
+    const result = auth.store.provisionBulkUsers({
+      role,
+      className: className || 'Nursery',
+      count: cleanCount,
+      startingNumber: typeof startingNumber === 'number' && startingNumber > 0 ? startingNumber : undefined,
+      password,
+      actorId: auth.userRecord.id,
+    });
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'directory:updated',
+      message: `${result.createdCount} ${role} IDs auto-created`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/admin/users') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -1028,9 +1215,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         guardianName?: string;
         guardianContact?: string;
       }>(req);
-    if (!role || !name || (role !== 'student' && role !== 'teacher')) {
+    if (!role || (role !== 'student' && role !== 'teacher')) {
       return jsonResponse(
-        { error: 'Valid role (student/teacher) and full name are required.' },
+        { error: 'Valid role (student or teacher) is required.' },
         400,
         cors
       );
@@ -1039,14 +1226,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'That User ID is reserved.' }, 400, cors);
     }
     const stats = auth.store.getStats();
-    if (role === 'student' && stats.studentCount >= auth.tenant.maxStudents) {
+    if (role === 'student' && auth.tenant.maxStudents > 0 && stats.studentCount >= auth.tenant.maxStudents) {
       return jsonResponse(
         { error: `School student capacity limit (${auth.tenant.maxStudents}) reached. Upgrade plan to add more students.` },
         400,
         cors
       );
     }
-    if (role === 'teacher' && stats.teacherCount >= auth.tenant.maxTeachers) {
+    if (role === 'teacher' && auth.tenant.maxTeachers > 0 && stats.teacherCount >= auth.tenant.maxTeachers) {
       return jsonResponse(
         { error: `School teacher capacity limit (${auth.tenant.maxTeachers}) reached. Upgrade plan to add more teachers.` },
         400,
@@ -2344,12 +2531,131 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(manager.getDeviceNotifications(deviceId, userId), 200, cors);
   }
 
-  if (method === 'GET' && path === '/api/push/vapid-key') {
-    const primaryStore = manager.getSchoolStore('school-main');
-    if (!primaryStore) {
-      return jsonResponse({ error: 'Push store unavailable' }, 500, cors);
+  if (method === 'POST' && path === '/api/student/complete-first-login') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['student'], cors);
+    if (roleErr) return roleErr;
+    const { nickname, newPassword, confirmPassword } = await readJsonBody<{
+      nickname?: string;
+      newPassword?: string;
+      confirmPassword?: string;
+    }>(req);
+    if (!nickname || !newPassword) {
+      return jsonResponse({ error: 'Nickname and new password are required.' }, 400, cors);
     }
-    const keys = await ensureVapidKeys(primaryStore);
+    if (confirmPassword !== undefined && newPassword.trim() !== confirmPassword.trim()) {
+      return jsonResponse({ error: 'New password and confirm password must match.' }, 400, cors);
+    }
+    const res = auth.store.completeStudentFirstLogin({
+      userId: auth.userRecord.id,
+      nickname,
+      newPassword,
+    });
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'profile:updated',
+      message: `${res.user.id} completed first-login nickname & password setup`,
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        user: manager.toSchoolUserProfile(res.user, auth.tenant),
+        workspace: auth.store.getWorkspaceForUser(res.user, auth.session.dateKey, undefined, {
+          includeYearAnalytics: false,
+        }),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/admin/announcements') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { title, message, imageUrl, targetAudience, showAsPopup } = await readJsonBody<{
+      title?: string;
+      message?: string;
+      imageUrl?: string;
+      targetAudience?: AnnouncementAudience;
+      showAsPopup?: boolean;
+    }>(req);
+    const resolvedAudience: AnnouncementAudience =
+      targetAudience === 'teachers' || targetAudience === 'students' ? targetAudience : 'all';
+    const created = auth.store.createAnnouncement({
+      title: String(title || ''),
+      message: String(message || ''),
+      imageUrl: typeof imageUrl === 'string' ? imageUrl : undefined,
+      targetAudience: resolvedAudience,
+      showAsPopup: showAsPopup !== false,
+      actorId: auth.userRecord.id,
+      actorName: auth.userRecord.name,
+    });
+    if ('error' in created) {
+      return jsonResponse({ error: created.error }, 400, cors);
+    }
+    const targetRoles: UserRole[] =
+      resolvedAudience === 'teachers'
+        ? ['teacher']
+        : resolvedAudience === 'students'
+        ? ['student']
+        : ['teacher', 'student'];
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'announcement:new',
+        message: `${auth.tenant.name}: ${created.announcement.title}`,
+      },
+      {
+        title: `📢 ${auth.tenant.name} — ${created.announcement.title}`,
+        body: created.announcement.message.slice(0, 180),
+        targetRoles,
+      }
+    );
+    return jsonResponse({ ok: true, announcement: created.announcement }, 200, cors);
+  }
+
+  const ackAnnMatch = /^\/api\/announcements\/([^/]+)\/ack$/.exec(path);
+  if (method === 'POST' && ackAnnMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ ok: true }, 200, cors);
+    const annId = decodeURIComponent(ackAnnMatch[1]);
+    const updated = auth.store.acknowledgeAnnouncement(annId, auth.userRecord.id);
+    if (!updated) {
+      return jsonResponse({ error: 'Announcement not found.' }, 404, cors);
+    }
+    return jsonResponse({ ok: true, announcement: updated }, 200, cors);
+  }
+
+  const delAnnMatch = /^\/api\/admin\/announcements\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && delAnnMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const annId = decodeURIComponent(delAnnMatch[1]);
+    const removed = auth.store.deleteAnnouncement(annId);
+    if (!removed) {
+      return jsonResponse({ error: 'Announcement not found.' }, 404, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'announcement:deleted',
+      message: 'Announcement removed by Admin',
+    });
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/push/vapid-key') {
+    const keys = await manager.getOrCreateVapidKeys();
     return jsonResponse({ publicKey: keys.publicKey }, 200, cors);
   }
 
@@ -2405,7 +2711,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (auth.kind !== 'school') {
       return jsonResponse({ ok: true, sent: 0, failed: 0, total: 0 }, 200, cors);
     }
-    const result = await deliverWebPushForAlert(auth.store, {
+    const result = await deliverWebPushForAlert(manager, auth.store, {
       title: 'MarkIt Push Active',
       body: `Web Push alerts are enabled for ${auth.userRecord.name} (${auth.userRecord.id}).`,
       targetUserIds: [auth.userRecord.id],

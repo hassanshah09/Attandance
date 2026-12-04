@@ -19,6 +19,7 @@ import kotlin.math.abs
 object MarkItNotificationHelper {
     const val CHANNEL_ATTENDANCE_DONE = "markit_attendance_done"
     const val CHANNEL_TEACHER_REMINDER = "markit_teacher_reminder"
+    const val CHANNEL_ANNOUNCEMENTS = "markit_school_announcements"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -39,8 +40,17 @@ object MarkItNotificationHelper {
                 description = "Real-time reminders sent by Admin/Principal to mark attendance."
                 enableVibration(true)
             }
+            val announcementChannel = NotificationChannel(
+                CHANNEL_ANNOUNCEMENTS,
+                "Important School Announcements",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "School-wide urgent announcements and circulars from Admin/Principal."
+                enableVibration(true)
+            }
             manager.createNotificationChannel(adminChannel)
             manager.createNotificationChannel(reminderChannel)
+            manager.createNotificationChannel(announcementChannel)
         }
     }
 
@@ -49,7 +59,8 @@ object MarkItNotificationHelper {
         title: String,
         body: String,
         isReminder: Boolean = false,
-        tag: String = "markit_alert"
+        tag: String = "markit_alert",
+        isAnnouncement: Boolean = false
     ) {
         ensureChannels(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -70,7 +81,11 @@ object MarkItNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val channelId = if (isReminder) CHANNEL_TEACHER_REMINDER else CHANNEL_ATTENDANCE_DONE
+        val channelId = when {
+            isAnnouncement || title.contains("📢") -> CHANNEL_ANNOUNCEMENTS
+            isReminder -> CHANNEL_TEACHER_REMINDER
+            else -> CHANNEL_ATTENDANCE_DONE
+        }
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(title)

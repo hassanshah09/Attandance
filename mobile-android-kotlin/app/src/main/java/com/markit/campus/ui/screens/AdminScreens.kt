@@ -1,5 +1,12 @@
 package com.markit.campus.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -7,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -14,18 +22,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.markit.campus.model.*
 import com.markit.campus.ui.components.AttendanceWheelChart
 import com.markit.campus.ui.components.LockedModulesGrid
 import com.markit.campus.ui.components.MonthlyCatalogBarChart
+import com.markit.campus.ui.components.SchoolAnnouncementCard
+import com.markit.campus.ui.components.rememberDecodedDataImage
 import com.markit.campus.ui.theme.*
 import com.markit.campus.viewmodel.MarkItUiState
 import com.markit.campus.viewmodel.MarkItViewModel
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 @Composable
@@ -88,6 +102,7 @@ fun AdminPortalScreen(
                 4 -> AdminClassSubjectsTab(ui, vm)
                 5 -> AdminUsersTab(ui, vm)
                 6 -> AdminLeavesAndActivityTab(ui, vm)
+                7 -> AdminAnnouncementsTab(ui, vm)
                 else -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
                     item { LockedModulesGrid(onOpenModule = { vm.openLockedModule(it) }) }
                 }
@@ -187,6 +202,15 @@ private fun AdminOverviewTab(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         ) { Text("Class Subjects", maxLines = 1) }
+                    }
+                    FilledTonalButton(
+                        onClick = { onTabChange(7) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("School Announcements (${ui.announcements.size})")
                     }
                 }
             }
@@ -1077,6 +1101,14 @@ private fun AdminUsersTab(ui: MarkItUiState, vm: MarkItViewModel) {
                         if (!user.nickname.isNullOrBlank()) {
                             Text("Nickname: ${user.nickname}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
+                        if (user.mustSetupProfile == true) {
+                            Text(
+                                "First Login Setup Pending",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberWarning,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         Text(
                             "Class: ${user.className} · Status: ${if (user.isActive == false) "Inactive" else "Active"}",
                             style = MaterialTheme.typography.bodySmall,
@@ -1112,6 +1144,16 @@ private fun AdminUsersTab(ui: MarkItUiState, vm: MarkItViewModel) {
 
     if (showCreateDialog) {
         val targetClass = if (selectedFilter == "TEACHERS") "Nursery" else selectedFilter
+        val schoolBasis = ui.currentUser.schoolPrefix?.takeIf { it.isNotBlank() }
+            ?: ui.currentUser.schoolName?.takeIf { it.isNotBlank() }
+            ?: "MarkIt"
+        val digitsOnly = newId.filter { it.isDigit() }
+        val previewFullId = formatSchoolUserId(
+            schoolBasis,
+            newRole,
+            digitsOnly.toIntOrNull() ?: 1
+        )
+        val previewPrefix = previewFullId.take(2)
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             title = { Text("Add Active User & Password") },
@@ -1129,16 +1171,40 @@ private fun AdminUsersTab(ui: MarkItUiState, vm: MarkItViewModel) {
                             label = { Text("Teacher") }
                         )
                     }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SidebarDarkBlue
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Auto Prefix: $previewPrefix",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "ID: $previewFullId",
+                                color = SidebarYellowActive,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = newId,
-                        onValueChange = { newId = it },
-                        label = { Text(if (newRole == UserRole.student) "Student ID (e.g. Std0099)" else "Teacher ID (e.g. teacher016)") },
+                        onValueChange = { input -> newId = input.filter { it.isDigit() } },
+                        label = { Text("Roll / ID Number Only (auto-assigns if blank)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        label = { Text("Full Name") },
+                        label = { Text("Full Name (Optional — students set Nickname on first login)") },
                         singleLine = true
                     )
                     OutlinedTextField(
@@ -1152,7 +1218,7 @@ private fun AdminUsersTab(ui: MarkItUiState, vm: MarkItViewModel) {
             confirmButton = {
                 Button(onClick = {
                     vm.provisionUser(
-                        id = newId.trim(),
+                        id = digitsOnly,
                         role = newRole,
                         name = newName.trim(),
                         className = targetClass,
@@ -1360,3 +1426,196 @@ private fun AdminLeavesAndActivityTab(ui: MarkItUiState, vm: MarkItViewModel) {
         }
     }
 }
+
+@Composable
+private fun AdminAnnouncementsTab(ui: MarkItUiState, vm: MarkItViewModel) {
+    val context = LocalContext.current
+    var title by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var audience by remember { mutableStateOf("all") }
+    var showAsPopup by remember { mutableStateOf(true) }
+    var imageDataUrl by remember { mutableStateOf<String?>(null) }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val original = BitmapFactory.decodeStream(stream)
+                    if (original != null) {
+                        val maxDim = 1000
+                        val scale = minOf(1f, maxDim.toFloat() / maxOf(original.width, original.height))
+                        val scaled = if (scale < 1f) {
+                            Bitmap.createScaledBitmap(
+                                original,
+                                (original.width * scale).toInt().coerceAtLeast(1),
+                                (original.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            )
+                        } else {
+                            original
+                        }
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                        imageDataUrl = "data:image/jpeg;base64,$b64"
+                    }
+                }
+            }
+        }
+    }
+
+    val previewBitmap = rememberDecodedDataImage(imageDataUrl)
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Column {
+                Text("School Announcements & Alerts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Launch important school notices, alert cards, or images to Teachers, Students, or Both — also triggers background device alerts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = CardDefaults.outlinedCardBorder()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Audience", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("all" to "Both", "teachers" to "Teachers", "students" to "Students").forEach { (key, label) ->
+                            FilterChip(
+                                selected = audience == key,
+                                onClick = { audience = key },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Announcement Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = message,
+                        onValueChange = { message = it },
+                        label = { Text("Message / Circular Details") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { imagePicker.launch("image/*") },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (imageDataUrl != null) "Change Image" else "Attach Image (Optional)")
+                        }
+                        if (imageDataUrl != null) {
+                            TextButton(onClick = { imageDataUrl = null }) {
+                                Text("Remove", color = CrimsonAlert)
+                            }
+                        }
+                    }
+
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = "Announcement attachment preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Show Center Alert Card", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Displays centered alert modal with school logo when targeted users open the app.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = showAsPopup, onCheckedChange = { showAsPopup = it })
+                    }
+
+                    Button(
+                        enabled = title.isNotBlank() && message.isNotBlank(),
+                        onClick = {
+                            vm.createAnnouncement(
+                                title = title,
+                                message = message,
+                                imageUrl = imageDataUrl,
+                                targetAudience = audience,
+                                showAsPopup = showAsPopup
+                            )
+                            title = ""
+                            message = ""
+                            imageDataUrl = null
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Publish Announcement & Notify")
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                "Published Announcements (${ui.announcements.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (ui.announcements.isEmpty()) {
+            item {
+                Card(shape = RoundedCornerShape(14.dp)) {
+                    Text(
+                        "No announcements published yet.",
+                        modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        } else {
+            items(ui.announcements, key = { it.id }) { ann ->
+                SchoolAnnouncementCard(
+                    announcement = ann,
+                    currentUserId = ui.currentUser.id,
+                    fallbackSchoolName = ui.currentUser.schoolName,
+                    fallbackSchoolLogo = ui.currentUser.schoolLogo,
+                    onDelete = { vm.deleteAnnouncement(ann.id) }
+                )
+            }
+        }
+    }
+}
+

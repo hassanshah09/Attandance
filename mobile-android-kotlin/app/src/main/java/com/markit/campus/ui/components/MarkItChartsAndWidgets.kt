@@ -1,6 +1,9 @@
 package com.markit.campus.ui.components
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -14,14 +17,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.markit.campus.R
 import com.markit.campus.model.*
 import com.markit.campus.ui.theme.*
 import com.markit.campus.viewmodel.MarkItUiState
@@ -522,5 +531,182 @@ fun ProfileEditorTab(ui: MarkItUiState, vm: MarkItViewModel) {
                 }) { Text("Close") }
             }
         )
+    }
+}
+
+@Composable
+fun rememberDecodedDataImage(dataUri: String?): ImageBitmap? {
+    return remember(dataUri) {
+        if (dataUri.isNullOrBlank()) null
+        else runCatching {
+            val base64Part = if (dataUri.startsWith("data:", ignoreCase = true) && dataUri.contains(",")) {
+                dataUri.substringAfter(",")
+            } else {
+                dataUri
+            }
+            val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+}
+
+@Composable
+fun SchoolLogoBadge(
+    logoDataUri: String?,
+    contentDescription: String = "School Logo",
+    sizeDp: Dp = 44.dp,
+    modifier: Modifier = Modifier
+) {
+    val decoded = rememberDecodedDataImage(logoDataUri)
+    if (decoded != null) {
+        Image(
+            bitmap = decoded,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(sizeDp)
+                .clip(RoundedCornerShape(12.dp))
+        )
+    } else {
+        Image(
+            painter = painterResource(id = R.drawable.markit_logo),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(sizeDp)
+                .clip(RoundedCornerShape(12.dp))
+        )
+    }
+}
+
+@Composable
+fun SchoolAnnouncementCard(
+    announcement: SchoolAnnouncement,
+    currentUserId: String,
+    fallbackSchoolName: String? = null,
+    fallbackSchoolLogo: String? = null,
+    onAcknowledge: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
+) {
+    val isAcked = announcement.acknowledgedBy.any { it.equals(currentUserId, ignoreCase = true) }
+    val audienceLabel = when (announcement.targetAudience.lowercase(Locale.US)) {
+        "teachers" -> "Teachers Only"
+        "students" -> "Students Only"
+        else -> "Teachers & Students"
+    }
+    val attachedBitmap = rememberDecodedDataImage(announcement.imageUrl)
+    val schoolLabel = announcement.schoolName?.takeIf { it.isNotBlank() }
+        ?: fallbackSchoolName?.takeIf { it.isNotBlank() }
+        ?: "School Notice"
+    val logoSource = announcement.schoolLogo?.takeIf { it.isNotBlank() } ?: fallbackSchoolLogo
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = CardDefaults.outlinedCardBorder()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SidebarDarkBlue)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SchoolLogoBadge(logoDataUri = logoSource, sizeDp = 38.dp)
+                        Column {
+                            Text(
+                                text = schoolLabel,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "From ${announcement.createdByName} · $audienceLabel",
+                                color = SidebarYellowActive,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (onDelete != null) {
+                        IconButton(onClick = onDelete) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete announcement",
+                                tint = Color(0xFFFCA5A5)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = announcement.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = announcement.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (attachedBitmap != null) {
+                    Image(
+                        bitmap = attachedBitmap,
+                        contentDescription = announcement.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = announcement.createdAt,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (onAcknowledge != null && !isAcked) {
+                        FilledTonalButton(onClick = onAcknowledge) {
+                            Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Acknowledge")
+                        }
+                    } else if (isAcked) {
+                        Text(
+                            text = "Acknowledged",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldSuccess,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
     }
 }

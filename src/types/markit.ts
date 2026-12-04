@@ -150,8 +150,11 @@ export interface UserProfile {
   campusName: string;
   schoolId?: string;
   schoolName?: string;
+  schoolPrefix?: string;
   schoolLogo?: string;
   schoolExpiresAt?: string | null;
+  mustSetupProfile?: boolean;
+  email?: string;
 }
 
 export interface SchoolTenant {
@@ -161,6 +164,8 @@ export interface SchoolTenant {
   principalName: string;
   adminId: string;
   adminEmail?: string;
+  adminEmailVerified?: boolean;
+  mustChangePassword?: boolean;
   logoUrl?: string;
   planType: SchoolPlanType;
   startsAt: string;
@@ -190,9 +195,31 @@ export interface DispatchEmailLog {
     loginIdOrEmail: string;
     temporaryPassword?: string;
     schoolCode?: string;
+    otpCode?: string;
   };
+  provider?: string;
+  deliveredLive?: boolean;
+  deliveryNote?: string;
   sentAt: string;
-  status: 'Sent' | 'Delivered' | 'Failed';
+  status: 'Sent' | 'Delivered' | 'Queued' | 'Failed';
+}
+
+export type AnnouncementAudience = 'all' | 'teachers' | 'students';
+
+export interface SchoolAnnouncement {
+  id: string;
+  title: string;
+  message: string;
+  imageUrl?: string;
+  targetAudience: AnnouncementAudience;
+  showAsPopup: boolean;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  createdAtMs: number;
+  schoolName: string;
+  schoolLogo?: string;
+  acknowledgedBy: string[];
 }
 
 export interface SuperAdminOverviewPayload {
@@ -211,6 +238,7 @@ export interface ProvisionedUser {
   id: string;
   role: UserRole;
   name: string;
+  email?: string;
   nickname?: string;
   bio?: string;
   subjectDetails?: string;
@@ -221,6 +249,7 @@ export interface ProvisionedUser {
   guardianContact?: string;
   hasPassword: boolean;
   isActive?: boolean;
+  mustSetupProfile?: boolean;
   feePortalLocked?: boolean;
   feeLockReason?: string;
   assignedPassword?: string;
@@ -350,7 +379,7 @@ export interface UserNotification {
   targetUserId: string;
   title: string;
   message: string;
-  type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset' | 'fee' | 'milestone';
+  type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset' | 'fee' | 'milestone' | 'announcement';
   createdAt: string;
   read: boolean;
 }

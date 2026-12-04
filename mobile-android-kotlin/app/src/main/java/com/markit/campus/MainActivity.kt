@@ -36,13 +36,18 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.markit.campus.fcm.MarkItNotificationHelper
 import com.markit.campus.model.UserRole
+import com.markit.campus.ui.components.SchoolLogoBadge
+import com.markit.campus.ui.components.rememberDecodedDataImage
 import com.markit.campus.ui.screens.AdminPortalScreen
 import com.markit.campus.ui.screens.LoginScreen
 import com.markit.campus.ui.screens.StudentPortalScreen
@@ -50,6 +55,7 @@ import com.markit.campus.ui.screens.TeacherPortalScreen
 import com.markit.campus.ui.theme.*
 import com.markit.campus.viewmodel.MarkItViewModel
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 data class SidebarNavItem(
     val index: Int,
@@ -106,7 +112,11 @@ class MainActivity : ComponentActivity() {
                                 LoginScreen(
                                     ui = ui,
                                     onLogin = { id, pwd -> vm.login(id, pwd) },
-                                    onSetupAdmin = { id, name, pwd -> vm.setupAdmin(id, name, pwd) },
+                                    onVerifyAdminOtp = { otp, newPwd, confirmPwd ->
+                                        vm.verifyAdminOtp(otp, newPwd, confirmPwd)
+                                    },
+                                    onResendAdminOtp = { vm.resendAdminOtp() },
+                                    onCancelAdminOtp = { vm.cancelAdminOtp() },
                                     onSubmitForgotPassword = { id, reason ->
                                         vm.submitForgotPassword(id, "login_side", reason)
                                     },
@@ -127,7 +137,8 @@ class MainActivity : ComponentActivity() {
                                 SidebarNavItem(4, "Class Subjects", Icons.Rounded.MenuBook),
                                 SidebarNavItem(5, "Users & Passwords", Icons.Rounded.Badge),
                                 SidebarNavItem(6, "Leaves & Activity", Icons.Rounded.EventAvailable),
-                                SidebarNavItem(7, "More Features", Icons.Rounded.Lock)
+                                SidebarNavItem(7, "Announcements", Icons.Rounded.Campaign),
+                                SidebarNavItem(8, "More Features", Icons.Rounded.Lock)
                             )
 
                             UserRole.teacher -> listOf(
@@ -383,6 +394,218 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 Spacer(Modifier.height(16.dp))
+                            }
+                        }
+                    }
+
+                    // Mandatory First-Login Setup Dialog for Students
+                    if (ui.isAuthenticated &&
+                        ui.currentUser.role == UserRole.student &&
+                        ui.currentUser.mustSetupProfile
+                    ) {
+                        var nick by remember { mutableStateOf("") }
+                        var newPass by remember { mutableStateOf("") }
+                        var confirmPass by remember { mutableStateOf("") }
+                        var localError by remember { mutableStateOf<String?>(null) }
+
+                        Dialog(
+                            onDismissRequest = {},
+                            properties = DialogProperties(
+                                dismissOnBackPress = false,
+                                dismissOnClickOutside = false
+                            )
+                        ) {
+                            Card(
+                                shape = RoundedCornerShape(22.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        SchoolLogoBadge(
+                                            logoDataUri = ui.currentUser.schoolLogo,
+                                            sizeDp = 42.dp
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "First-Time Student Setup",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = ui.currentUser.schoolName ?: "School Portal",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Choose your Nickname and set a personal password before entering your portal. Your updated password also updates in Admin records.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedTextField(
+                                        value = nick,
+                                        onValueChange = { nick = it },
+                                        label = { Text("Preferred Nickname") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = newPass,
+                                        onValueChange = { newPass = it },
+                                        label = { Text("New Password (min 6 characters)") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = confirmPass,
+                                        onValueChange = { confirmPass = it },
+                                        label = { Text("Confirm Password") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (!localError.isNullOrBlank()) {
+                                        Text(
+                                            text = localError!!,
+                                            color = CrimsonAlert,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            when {
+                                                nick.trim().length < 2 ->
+                                                    localError = "Please enter a nickname (at least 2 characters)."
+                                                newPass.length < 6 ->
+                                                    localError = "New password must be at least 6 characters."
+                                                newPass != confirmPass ->
+                                                    localError = "New password and confirm password do not match."
+                                                else -> {
+                                                    localError = null
+                                                    vm.completeStudentFirstLogin(nick, newPass, confirmPass)
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text("Save Profile & Enter Portal", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Centered Important Announcement Alert Card Dialog for targeted Teacher/Student
+                    if (ui.isAuthenticated &&
+                        !ui.currentUser.mustSetupProfile &&
+                        (ui.currentUser.role == UserRole.teacher || ui.currentUser.role == UserRole.student)
+                    ) {
+                        val expectedAudience = if (ui.currentUser.role == UserRole.teacher) "teachers" else "students"
+                        val pendingPopup = ui.announcements.firstOrNull { ann ->
+                            val aud = ann.targetAudience.lowercase(Locale.US)
+                            val audienceMatches = aud == "all" || aud == expectedAudience
+                            val acked = ann.acknowledgedBy.any { it.equals(ui.currentUser.id, ignoreCase = true) }
+                            ann.showAsPopup && audienceMatches && !acked
+                        }
+                        pendingPopup?.let { ann ->
+                            val popupBitmap = rememberDecodedDataImage(ann.imageUrl)
+                            val logoSrc = ann.schoolLogo?.takeIf { it.isNotBlank() } ?: ui.currentUser.schoolLogo
+                            val schoolTitle = ann.schoolName?.takeIf { it.isNotBlank() }
+                                ?: ui.currentUser.schoolName?.takeIf { it.isNotBlank() }
+                                ?: "School Announcement"
+
+                            Dialog(onDismissRequest = { vm.acknowledgeAnnouncement(ann.id) }) {
+                                Card(
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(SidebarDarkBlue)
+                                                .padding(18.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                SchoolLogoBadge(logoDataUri = logoSrc, sizeDp = 56.dp)
+                                                Text(
+                                                    text = schoolTitle,
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = SidebarActiveGlass
+                                                ) {
+                                                    Text(
+                                                        text = "IMPORTANT ANNOUNCEMENT",
+                                                        color = SidebarYellowActive,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.padding(18.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Text(
+                                                text = ann.title,
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = ann.message,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (popupBitmap != null) {
+                                                Image(
+                                                    bitmap = popupBitmap,
+                                                    contentDescription = ann.title,
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 280.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                )
+                                            }
+                                            Text(
+                                                text = "Issued by ${ann.createdByName} · ${ann.createdAt}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Button(
+                                                onClick = { vm.acknowledgeAnnouncement(ann.id) },
+                                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Acknowledge & Continue", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
+  type AnnouncementAudience,
   diffDaysDateKeys,
   type AttendanceStatus,
   type AuditLogEvent,
@@ -23,6 +24,7 @@ import {
   type PasswordResetSource,
   PLATFORM_LAUNCH_DATE,
   type ProvisionedUser,
+  type SchoolAnnouncement,
   type SchoolBankAccount,
   type SectionLetter,
   type StudentFeeLockNotice,
@@ -71,6 +73,7 @@ export interface StoredUserRecord {
   passwordHash: string | null;
   visiblePassword?: string | null;
   isActive?: boolean;
+  mustSetupProfile?: boolean;
   feePortalLocked?: boolean;
   feeLockReason?: string;
   previousIds?: string[];
@@ -132,6 +135,7 @@ export interface StoreState {
   auditEvents: AuditLogEvent[];
   watchlist: WatchlistStudent[];
   notifications: UserNotification[];
+  announcements?: SchoolAnnouncement[];
   passwordResetRequests: PasswordResetRequest[];
   sessions: Record<string, PersistedSession>;
   deviceBindings: Record<string, DeviceBinding>;
@@ -1286,18 +1290,21 @@ export class MarkItStore {
     let num = 0;
     let canonicalId = '';
     if (isCustomSchool) {
+      const initial = (prefix.replace(/[^a-zA-Z]/g, '').charAt(0) || 'S').toUpperCase();
       const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const customMatch = new RegExp(`^${escapedPrefix}std(\\d{1,4})$`, 'i').exec(trimmed);
+      const customMatch =
+        new RegExp(`^${initial}S(\\d{1,4})$`, 'i').exec(trimmed) ||
+        new RegExp(`^${escapedPrefix}std(\\d{1,4})$`, 'i').exec(trimmed);
       if (!customMatch) return undefined;
       num = parseInt(customMatch[1], 10);
       if (num < 1 || num > 1300) return undefined;
       canonicalId = formatSchoolUserId(prefix, 'student', num);
     } else {
-      const match = /^std(\d{1,4})$/i.exec(trimmed);
+      const match = /^(?:std|[a-z]s)(\d{1,4})$/i.exec(trimmed);
       if (!match) return undefined;
       num = parseInt(match[1], 10);
       if (num < 1 || num > 1300) return undefined;
-      canonicalId = `Std${String(num).padStart(4, '0')}`;
+      canonicalId = formatSchoolUserId(prefix, 'student', num);
     }
     const existing = this.state.users.find((u) => u.id.toLowerCase() === canonicalId.toLowerCase());
     if (existing) return { user: existing, created: false };
@@ -1470,6 +1477,7 @@ export class MarkItStore {
       id: u.id,
       role: u.role,
       name: u.name,
+      email: u.email,
       nickname: u.nickname,
       bio: u.bio,
       subjectDetails: u.subjectDetails,
@@ -1480,6 +1488,7 @@ export class MarkItStore {
       guardianContact: u.guardianContact,
       hasPassword: Boolean(u.passwordHash),
       isActive: u.isActive !== false,
+      mustSetupProfile: Boolean(u.mustSetupProfile),
       feePortalLocked: Boolean(u.feePortalLocked),
       feeLockReason: u.feeLockReason,
       assignedPassword: includePassword
@@ -1679,6 +1688,7 @@ export class MarkItStore {
 
   public getMatchingPushSubscriptions(target?: {
     targetRole?: UserRole;
+    targetRoles?: UserRole[];
     targetUserIds?: string[];
   }): PushSubscriptionRecord[] {
     const list = this.state.pushSubscriptions || [];
@@ -1689,6 +1699,7 @@ export class MarkItStore {
       const user = this.getUserById(sub.userId);
       if (!user) return false;
       if (target.targetRole && user.role === target.targetRole) return true;
+      if (target.targetRoles && target.targetRoles.includes(user.role)) return true;
       if (targetIdsLower.has(user.id.toLowerCase())) return true;
       return false;
     });
@@ -2335,6 +2346,8 @@ export class MarkItStore {
     const allSections = this.enrichSectionsWithCounts(indexMaps);
     const allChallans = this.syncOverdueStatusesOnChallans(this.state.feeChallans || []);
 
+    const visibleAnnouncements = this.getAnnouncementsForRole(user.role);
+
     if (user.role === 'admin') {
       return {
         selectedDate,
@@ -2358,6 +2371,7 @@ export class MarkItStore {
         watchlist: this.state.watchlist,
         broadcastSentAt: this.state.broadcastSentAt,
         notifications: baseNotifications,
+        announcements: visibleAnnouncements,
         directory: this.state.users
           .filter((u) => u.role !== 'admin')
           .map((u) => this.toPublicUser(u, true)),
@@ -2404,6 +2418,7 @@ export class MarkItStore {
         watchlist: [],
         broadcastSentAt: this.state.broadcastSentAt,
         notifications: baseNotifications,
+        announcements: visibleAnnouncements,
         directory: this.state.users
           .filter((u) => u.role === 'student' && u.isActive !== false)
           .map((u) => this.toPublicUser(u, false)),
@@ -2453,6 +2468,7 @@ export class MarkItStore {
       watchlist: [],
       broadcastSentAt: null,
       notifications: baseNotifications,
+      announcements: visibleAnnouncements,
       directory: [],
     };
   }
@@ -2962,8 +2978,10 @@ export class MarkItStore {
 
   public generateNextSchoolUserId(role: 'student' | 'teacher'): string {
     const prefix = deriveSchoolPrefix(this.state.schoolName, this.state.schoolCode);
+    const initial = (prefix.replace(/[^a-zA-Z]/g, '').charAt(0) || 'S').toUpperCase();
+    const roleLetter = role === 'teacher' ? 'T' : 'S';
     const tag = role === 'teacher' ? 'TCH' : 'STD';
-    const re = new RegExp(`^(?:${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?(?:${tag}|teacher)(\\d+)$`, 'i');
+    const re = new RegExp(`^(?:${initial}${roleLetter}|(?:${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?(?:${tag}|teacher))(\\d+)$`, 'i');
     let maxSeq = 0;
     const usedIds = new Set(this.state.users.map((u) => u.id.toLowerCase()));
     for (const u of this.state.users) {
@@ -2983,10 +3001,22 @@ export class MarkItStore {
     return candidate;
   }
 
+  public formatNumericOrCustomId(role: 'student' | 'teacher', rawInput?: string): string {
+    const rawId = (rawInput || '').trim();
+    if (!rawId) return this.generateNextSchoolUserId(role);
+    const numericMatch = /^\d{1,5}$/.exec(rawId);
+    if (numericMatch) {
+      const prefix = deriveSchoolPrefix(this.state.schoolName, this.state.schoolCode);
+      const seq = Math.max(1, parseInt(rawId, 10));
+      return formatSchoolUserId(prefix, role, seq);
+    }
+    return rawId;
+  }
+
   public provisionOrUpdateUser(params: {
     id?: string;
     role: 'student' | 'teacher';
-    name: string;
+    name?: string;
     className: string;
     password?: string;
     subject?: string;
@@ -2994,8 +3024,7 @@ export class MarkItStore {
     guardianContact?: string;
     actorId: string;
   }): { user: ProvisionedUser; issuedPassword?: string } {
-    const rawId = (params.id || '').trim();
-    const trimmedId = rawId.length > 0 ? rawId : this.generateNextSchoolUserId(params.role);
+    const trimmedId = this.formatNumericOrCustomId(params.role, params.id);
     const existing = this.state.users.find((u) => u.id.toLowerCase() === trimmedId.toLowerCase());
     const gradeEntry = GRADE_CATALOG.find((g) => g.name === params.className);
     const sectionCode =
@@ -3003,17 +3032,23 @@ export class MarkItStore {
         ? gradeEntry?.code || 'GEN'
         : `${gradeEntry?.code || 'NUR'}-A`;
 
+    const cleanInputName = (params.name || '').trim();
+    const resolvedName =
+      cleanInputName.length > 0
+        ? cleanInputName
+        : existing?.name || `${params.role === 'teacher' ? 'Teacher' : 'Student'} ${trimmedId}`;
+
     const issuedPassword =
       params.password && params.password.trim().length > 0
         ? params.password.trim()
         : existing?.visiblePassword || DEFAULT_RELATIVE_PASSWORD;
 
     if (existing) {
-      existing.name = params.name.trim() || existing.name;
+      if (cleanInputName.length > 0) existing.name = cleanInputName;
       existing.role = params.role;
       existing.className = params.role === 'teacher' ? 'Faculty' : params.className;
       existing.sectionCode = sectionCode;
-      existing.isActive = true; // Issuing ID immediately activates account for Admin & Teachers!
+      existing.isActive = true;
       if (params.subject !== undefined) existing.subject = params.subject.trim();
       if (params.guardianName !== undefined) existing.guardianName = params.guardianName.trim();
       if (params.guardianContact !== undefined) existing.guardianContact = params.guardianContact.trim();
@@ -3040,17 +3075,18 @@ export class MarkItStore {
     const created: StoredUserRecord = {
       id: trimmedId,
       role: params.role,
-      name: params.name.trim(),
+      name: resolvedName,
       className: params.role === 'teacher' ? 'Faculty' : params.className,
       sectionCode,
       subject: params.subject?.trim(),
       subjectDetails: params.role === 'teacher' ? `${params.subject?.trim() || 'General'} Instructor` : undefined,
-      bio: params.role === 'teacher' ? 'Faculty member at MarkIt Campus.' : undefined,
+      bio: params.role === 'teacher' ? 'Faculty member at campus.' : undefined,
       guardianName: params.guardianName?.trim() || 'Parent / Guardian',
       guardianContact: params.guardianContact?.trim() || '',
       passwordHash: hashPassword(finalPassword),
       visiblePassword: finalPassword,
       isActive: true,
+      mustSetupProfile: params.role === 'student',
       previousIds: [],
     };
     this.state.users.push(created);
@@ -3067,6 +3103,97 @@ export class MarkItStore {
     });
     this.save();
     return { user: this.toPublicUser(created, true), issuedPassword: finalPassword };
+  }
+
+  public provisionBulkUsers(params: {
+    role: 'student' | 'teacher';
+    className: string;
+    count: number;
+    startingNumber?: number;
+    password?: string;
+    actorId: string;
+  }): { createdCount: number; users: ProvisionedUser[]; issuedPassword: string } {
+    const safeCount = Math.max(1, Math.min(500, Math.round(params.count)));
+    const finalPassword =
+      params.password && params.password.trim().length >= 4
+        ? params.password.trim()
+        : DEFAULT_RELATIVE_PASSWORD;
+    const prefix = deriveSchoolPrefix(this.state.schoolName, this.state.schoolCode);
+    const gradeEntry = GRADE_CATALOG.find((g) => g.name === params.className);
+    const resolvedClass = params.role === 'teacher' ? 'Faculty' : gradeEntry?.name || 'Nursery';
+    const sectionCode =
+      params.role === 'teacher'
+        ? gradeEntry?.code || 'GEN'
+        : `${gradeEntry?.code || 'NUR'}-A`;
+
+    const existingIdsLower = new Set(this.state.users.map((u) => u.id.toLowerCase()));
+    let nextSeq =
+      params.startingNumber && params.startingNumber > 0
+        ? Math.round(params.startingNumber)
+        : 1;
+
+    if (!params.startingNumber || params.startingNumber <= 0) {
+      for (const u of this.state.users) {
+        if (u.role !== params.role) continue;
+        const m = /(\d+)$/.exec(u.id);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (n >= nextSeq) nextSeq = n + 1;
+        }
+      }
+    }
+
+    const pwdHash = hashPassword(finalPassword);
+    const createdUsers: ProvisionedUser[] = [];
+    for (let i = 0; i < safeCount; i++) {
+      let candidateId = formatSchoolUserId(prefix, params.role, nextSeq);
+      while (existingIdsLower.has(candidateId.toLowerCase())) {
+        nextSeq++;
+        candidateId = formatSchoolUserId(prefix, params.role, nextSeq);
+      }
+      nextSeq++;
+      existingIdsLower.add(candidateId.toLowerCase());
+
+      const record: StoredUserRecord = {
+        id: candidateId,
+        role: params.role,
+        name: `${params.role === 'teacher' ? 'Teacher' : 'Student'} ${candidateId}`,
+        className: resolvedClass,
+        sectionCode,
+        subjectDetails: params.role === 'teacher' ? 'Faculty Instructor' : undefined,
+        bio: params.role === 'teacher' ? 'Faculty member at campus.' : undefined,
+        guardianName: 'Parent / Guardian',
+        guardianContact: '',
+        passwordHash: pwdHash,
+        visiblePassword: finalPassword,
+        isActive: true,
+        mustSetupProfile: params.role === 'student',
+        previousIds: [],
+      };
+      this.state.users.push(record);
+      if (record.role === 'teacher') {
+        this.syncTeacherAllocationEntry(record);
+      }
+      createdUsers.push(this.toPublicUser(record, true));
+    }
+
+    this.syncClassRosterForGrade(resolvedClass);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Bulk Auto-IDs',
+      title: `${createdUsers.length} ${params.role === 'teacher' ? 'Teacher' : 'Student'} IDs Created`,
+      target: `${resolvedClass} (${createdUsers[0]?.id} – ${createdUsers[createdUsers.length - 1]?.id})`,
+      actor: `Admin (${params.actorId})`,
+      changeSummary: `${createdUsers.length} IDs · Password: ${finalPassword}`,
+      reason: 'Automated class/batch ID generation by Admin',
+    });
+    this.save();
+
+    return {
+      createdCount: createdUsers.length,
+      users: createdUsers,
+      issuedPassword: finalPassword,
+    };
   }
 
   public resetUserPassword(userId: string, customPassword: string | undefined, actorId: string) {
@@ -3977,6 +4104,10 @@ export class MarkItStore {
       changes.push('Password updated (old password disabled)');
     }
 
+    if (user.role === 'student' && user.nickname && cleanPwd && cleanPwd.length >= 6) {
+      user.mustSetupProfile = false;
+    }
+
     if (changes.length > 0) {
       this.addAudit({
         category: 'roster',
@@ -3990,6 +4121,146 @@ export class MarkItStore {
       this.save();
     }
     return user;
+  }
+
+  public completeStudentFirstLogin(params: {
+    userId: string;
+    nickname: string;
+    newPassword: string;
+  }): { user: StoredUserRecord } | { error: string } {
+    const user = this.state.users.find((u) => u.id.toLowerCase() === params.userId.toLowerCase());
+    if (!user || user.role !== 'student') {
+      return { error: 'Student account not found.' };
+    }
+    const cleanNick = params.nickname.trim();
+    const cleanPwd = params.newPassword.trim();
+    if (cleanNick.length < 2) {
+      return { error: 'Please choose a nickname (at least 2 characters).' };
+    }
+    if (cleanPwd.length < 6) {
+      return { error: 'New password must be at least 6 characters.' };
+    }
+    user.nickname = cleanNick;
+    user.passwordHash = hashPassword(cleanPwd);
+    user.visiblePassword = cleanPwd;
+    user.mustSetupProfile = false;
+    user.isActive = true;
+    this.syncClassRosterForGrade(user.className);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Student Setup Complete',
+      title: `First-Login Setup (${user.id})`,
+      target: `${user.name} · "${cleanNick}" (${user.id})`,
+      actor: `${cleanNick} (${user.id})`,
+      changeSummary: `Nickname set to "${cleanNick}" · Password customized (synced to Admin)`,
+      reason: 'Mandatory student first-login onboarding completed',
+    });
+    this.save();
+    return { user };
+  }
+
+  public getAnnouncementsForRole(role: UserRole): SchoolAnnouncement[] {
+    const all = this.state.announcements || [];
+    if (role === 'admin' || role === 'superadmin') return all;
+    if (role === 'teacher') {
+      return all.filter((a) => a.targetAudience === 'all' || a.targetAudience === 'teachers');
+    }
+    return all.filter((a) => a.targetAudience === 'all' || a.targetAudience === 'students');
+  }
+
+  public createAnnouncement(params: {
+    title: string;
+    message: string;
+    imageUrl?: string;
+    targetAudience: AnnouncementAudience;
+    showAsPopup: boolean;
+    actorId: string;
+    actorName: string;
+  }): { announcement: SchoolAnnouncement } | { error: string } {
+    const cleanTitle = params.title.trim();
+    const cleanMsg = params.message.trim();
+    if (cleanTitle.length < 2 && cleanMsg.length < 2) {
+      return { error: 'Please enter a title or announcement message.' };
+    }
+    const cleanImg = params.imageUrl?.trim();
+    if (cleanImg && cleanImg.length > 2_000_000) {
+      return { error: 'Announcement image is too large (max ~1.5 MB).' };
+    }
+    const ann: SchoolAnnouncement = {
+      id: `ANN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      title: cleanTitle || 'Important School Notice',
+      message: cleanMsg || cleanTitle,
+      imageUrl: cleanImg || undefined,
+      targetAudience: params.targetAudience,
+      showAsPopup: params.showAsPopup !== false,
+      createdBy: params.actorId,
+      createdByName: params.actorName || 'Principal',
+      createdAt: `${formatNowTime()} · Today`,
+      createdAtMs: Date.now(),
+      schoolName: this.state.schoolName || 'School Portal',
+      schoolLogo: this.state.schoolLogo,
+      acknowledgedBy: [],
+    };
+    if (!this.state.announcements) this.state.announcements = [];
+    this.state.announcements.unshift(ann);
+    this.state.announcements = this.state.announcements.slice(0, 60);
+
+    // Queue notification records for target users so background polling also catches it
+    const nowTime = formatNowTime();
+    const targets = this.state.users.filter((u) => {
+      if (params.targetAudience === 'teachers') return u.role === 'teacher';
+      if (params.targetAudience === 'students') return u.role === 'student';
+      return u.role === 'teacher' || u.role === 'student';
+    });
+    for (const u of targets) {
+      this.state.notifications.unshift({
+        id: `NOTIF-${ann.id}-${u.id}`,
+        targetUserId: u.id,
+        title: `📢 ${ann.title}`,
+        message: ann.message.slice(0, 180),
+        type: 'announcement',
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+    this.state.notifications = this.state.notifications.slice(0, 600);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Announcement Published',
+      title: ann.title,
+      target:
+        params.targetAudience === 'all'
+          ? 'Teachers & Students'
+          : params.targetAudience === 'teachers'
+          ? 'Teachers Only'
+          : 'Students Only',
+      actor: `Admin (${params.actorId})`,
+      changeSummary: `${ann.showAsPopup ? 'Center Alert Card' : 'Notice'} · ${ann.imageUrl ? 'With Image' : 'Text Card'}`,
+      reason: 'Published by Principal / Admin',
+    });
+    this.save();
+    return { announcement: ann };
+  }
+
+  public acknowledgeAnnouncement(announcementId: string, userId: string): SchoolAnnouncement | null {
+    const ann = (this.state.announcements || []).find((a) => a.id === announcementId);
+    if (!ann) return null;
+    const lower = userId.trim().toLowerCase();
+    if (!ann.acknowledgedBy.some((id) => id.toLowerCase() === lower)) {
+      ann.acknowledgedBy.push(userId);
+      this.save();
+    }
+    return ann;
+  }
+
+  public deleteAnnouncement(announcementId: string): boolean {
+    const prevLen = (this.state.announcements || []).length;
+    this.state.announcements = (this.state.announcements || []).filter((a) => a.id !== announcementId);
+    if (this.state.announcements.length !== prevLen) {
+      this.save();
+      return true;
+    }
+    return false;
   }
 
   public submitForgotPasswordRequest(
@@ -4950,6 +5221,7 @@ export class MarkItStore {
     this.state.auditEvents = [];
     this.state.watchlist = [];
     this.state.notifications = [];
+    this.state.announcements = [];
     this.state.passwordResetRequests = [];
     this.state.broadcastSentAt = null;
     this.state.bulkPasswordOverrides = undefined;

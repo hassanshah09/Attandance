@@ -82,6 +82,8 @@ async function checkDeviceNotifications() {
           tag,
           icon: '/assets/markit-logo.jpg',
           badge: '/assets/markit-logo.jpg',
+          requireInteraction: item.type === 'announcement' || String(item.title || '').includes('📢'),
+          vibrate: [180, 80, 180],
         });
       }
     }
@@ -187,7 +189,8 @@ self.addEventListener('push', (event) => {
         tag: data.tag || `markit-push-${Date.now()}`,
         icon: '/assets/markit-logo.jpg',
         badge: '/assets/markit-logo.jpg',
-        vibrate: [150, 80, 150],
+        requireInteraction: String(data.title || '').includes('📢'),
+        vibrate: [180, 80, 180],
         data: { url: data.url },
       });
     })()

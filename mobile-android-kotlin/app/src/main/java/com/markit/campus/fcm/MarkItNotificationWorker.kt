@@ -55,16 +55,19 @@ class MarkItNotificationWorker(
                 val shownIds = prefs.getStringSet("shown_bg_notif_ids", emptySet())?.toMutableSet()
                     ?: mutableSetOf()
                 var changed = false
-                items.filter { !it.read }.take(5).forEach { notif ->
+                items.filter { !it.read }.take(8).forEach { notif ->
                     if (!shownIds.contains(notif.id)) {
                         val isReminder = notif.title.contains("Reminder", ignoreCase = true) ||
                             notif.type.equals("reminder", ignoreCase = true)
+                        val isAnnouncement = notif.type.equals("announcement", ignoreCase = true) ||
+                            notif.title.contains("📢")
                         MarkItNotificationHelper.showPushNotification(
                             context = applicationContext,
                             title = notif.title,
                             body = notif.message,
                             isReminder = isReminder,
-                            tag = "bg_${notif.id}"
+                            tag = "bg_${notif.id}",
+                            isAnnouncement = isAnnouncement
                         )
                         shownIds.add(notif.id)
                         changed = true

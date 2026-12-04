@@ -20,6 +20,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.markit.campus.BuildConfig
 import com.markit.campus.data.FirebaseRepository
+import com.markit.campus.data.LoginOutcome
 import com.markit.campus.data.MarkItApiClient
 import com.markit.campus.data.WsEvent
 import com.markit.campus.fcm.MarkItNotificationHelper
@@ -80,6 +81,8 @@ data class MarkItUiState(
     val watchlist: List<WatchlistStudent> = emptyList(),
     val directory: List<ProvisionedUser> = emptyList(),
     val notifications: List<UserNotification> = emptyList(),
+    val announcements: List<SchoolAnnouncement> = emptyList(),
+    val adminOtpChallenge: AdminOtpChallenge? = null,
     val studentRecentDays: List<StudentRecentDay> = emptyList(),
     val studentSubjects: List<StudentSubjectStat> = emptyList(),
     val studentYearSummary: StudentYearSummary? = null,
@@ -229,6 +232,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 watchlist = s.watchlist,
                 directory = s.directory,
                 notifications = s.notifications,
+                announcements = s.announcements,
                 studentRecentDays = s.studentRecentDays,
                 studentSubjects = s.studentSubjects,
                 studentYearSummary = s.studentYearSummary,
@@ -371,17 +375,31 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(isLoading = true, errorMessage = null) }
             val result = apiClient.login(userId, password, deviceId)
             if (result.isSuccess) {
-                val (token, user) = result.getOrThrow()
-                prefs.edit().putString("auth_token", token).apply()
-                bindDeviceSession(user.id)
-                val ws = apiClient.fetchWorkspace(_ui.value.selectedDate, _ui.value.selectedYear)
-                if (ws.isSuccess) {
-                    val payload = ws.getOrThrow()
-                    saveCachedWorkspace(payload)
-                    applyWorkspace(payload)
-                    startLiveSync(token, payload.selectedDate)
+                when (val outcome = result.getOrThrow()) {
+                    is LoginOutcome.OtpRequired -> {
+                        _ui.update {
+                            it.copy(
+                                isLoading = false,
+                                adminOtpChallenge = outcome.challenge,
+                                toastMessage = "6-digit verification OTP sent to ${outcome.challenge.maskedEmail}"
+                            )
+                        }
+                    }
+
+                    is LoginOutcome.Authenticated -> {
+                        val (token, user) = outcome.token to outcome.user
+                        prefs.edit().putString("auth_token", token).apply()
+                        bindDeviceSession(user.id)
+                        val ws = apiClient.fetchWorkspace(_ui.value.selectedDate, _ui.value.selectedYear)
+                        if (ws.isSuccess) {
+                            val payload = ws.getOrThrow()
+                            saveCachedWorkspace(payload)
+                            applyWorkspace(payload)
+                            startLiveSync(token, payload.selectedDate)
+                        }
+                        _ui.update { it.copy(isLoading = false, adminOtpChallenge = null) }
+                    }
                 }
-                _ui.update { it.copy(isLoading = false) }
             } else {
                 _ui.update {
                     it.copy(
@@ -393,10 +411,22 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setupAdmin(adminId: String, name: String, password: String) {
+    fun verifyAdminOtp(otp: String, newPassword: String, confirmPassword: String) {
+        val challenge = _ui.value.adminOtpChallenge ?: return
         viewModelScope.launch {
+            if (newPassword != confirmPassword) {
+                _ui.update { it.copy(errorMessage = "New password and confirm password do not match.") }
+                return@launch
+            }
             _ui.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = apiClient.setupAdmin(adminId, name, password, deviceId)
+            val result = apiClient.verifyAdminOtp(
+                email = challenge.email,
+                schoolId = challenge.schoolId,
+                otp = otp.trim(),
+                newPassword = newPassword,
+                confirmPassword = confirmPassword,
+                deviceId = deviceId
+            )
             if (result.isSuccess) {
                 val (token, user) = result.getOrThrow()
                 prefs.edit().putString("auth_token", token).apply()
@@ -408,14 +438,99 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                     applyWorkspace(payload)
                     startLiveSync(token, payload.selectedDate)
                 }
-                _ui.update { it.copy(isLoading = false, adminSetupRequired = false) }
+                _ui.update {
+                    it.copy(
+                        isLoading = false,
+                        adminOtpChallenge = null,
+                        toastMessage = "Email verified & custom password saved!"
+                    )
+                }
             } else {
                 _ui.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = result.exceptionOrNull()?.message ?: "Setup failed"
+                        errorMessage = result.exceptionOrNull()?.message ?: "OTP verification failed"
                     )
                 }
+            }
+        }
+    }
+
+    fun resendAdminOtp() {
+        val challenge = _ui.value.adminOtpChallenge ?: return
+        viewModelScope.launch {
+            val res = apiClient.resendAdminOtp(challenge.email, challenge.schoolId)
+            _ui.update {
+                it.copy(toastMessage = res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Resend failed")
+            }
+        }
+    }
+
+    fun cancelAdminOtp() {
+        _ui.update { it.copy(adminOtpChallenge = null, errorMessage = null) }
+    }
+
+    fun completeStudentFirstLogin(nickname: String, newPassword: String, confirmPassword: String) {
+        viewModelScope.launch {
+            val res = apiClient.completeStudentFirstLogin(nickname.trim(), newPassword, confirmPassword)
+            if (res.isSuccess) {
+                val updated = res.getOrThrow()
+                _ui.update {
+                    it.copy(
+                        currentUser = updated,
+                        toastMessage = "Welcome ${updated.nickname ?: updated.name}! Password synced with Admin."
+                    )
+                }
+                refreshWorkspace()
+            } else {
+                _ui.update {
+                    it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not save profile setup")
+                }
+            }
+        }
+    }
+
+    fun createAnnouncement(
+        title: String,
+        message: String,
+        imageUrl: String?,
+        targetAudience: String,
+        showAsPopup: Boolean
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.createAnnouncement(title.trim(), message.trim(), imageUrl, targetAudience, showAsPopup)
+            if (res.isSuccess) {
+                _ui.update { it.copy(toastMessage = "Announcement launched & notifications sent!") }
+                refreshWorkspace()
+            } else {
+                _ui.update {
+                    it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not publish announcement")
+                }
+            }
+        }
+    }
+
+    fun acknowledgeAnnouncement(id: String) {
+        val uid = _ui.value.currentUser.id
+        _ui.update { state ->
+            state.copy(
+                announcements = state.announcements.map { ann ->
+                    if (ann.id == id) ann.copy(acknowledgedBy = ann.acknowledgedBy + uid)
+                    else ann
+                }
+            )
+        }
+        viewModelScope.launch {
+            apiClient.acknowledgeAnnouncement(id)
+        }
+    }
+
+    fun deleteAnnouncement(id: String) {
+        viewModelScope.launch {
+            val res = apiClient.deleteAnnouncement(id)
+            if (res.isSuccess) {
+                _ui.update { it.copy(toastMessage = "Announcement removed") }
+                refreshWorkspace()
             }
         }
     }
@@ -498,6 +613,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 watchlist = p.watchlist,
                 directory = p.directory,
                 notifications = p.notifications,
+                announcements = p.announcements,
                 studentRecentDays = p.studentRecentDays,
                 studentSubjects = p.studentSubjects,
                 studentYearSummary = p.studentYearSummary,
@@ -522,12 +638,14 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                             alert.targetUserIds.any { it.equals(user.id, ignoreCase = true) }
                         if (roleMatch && userMatch) {
                             val isReminder = alert.title.contains("Reminder", ignoreCase = true)
+                            val isAnnouncement = alert.title.contains("📢") || event.kind.contains("announcement", ignoreCase = true)
                             MarkItNotificationHelper.showPushNotification(
                                 context = getApplication(),
                                 title = alert.title,
                                 body = alert.body,
                                 isReminder = isReminder,
-                                tag = alert.tag ?: alert.id ?: "sync_${System.currentTimeMillis()}"
+                                tag = alert.tag ?: alert.id ?: "sync_${System.currentTimeMillis()}",
+                                isAnnouncement = isAnnouncement
                             )
                             _ui.update { it.copy(toastMessage = "${alert.title}: ${alert.body}") }
                         }

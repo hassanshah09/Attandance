@@ -114,6 +114,12 @@ data class UserProfile(
     val role: UserRole = UserRole.student,
     val name: String = "",
     val nickname: String? = null,
+    val email: String? = null,
+    val schoolId: String? = null,
+    val schoolName: String? = null,
+    val schoolPrefix: String? = null,
+    val schoolLogo: String? = null,
+    val mustSetupProfile: Boolean = false,
     val bio: String? = null,
     val subjectDetails: String? = null,
     val title: String = "",
@@ -130,6 +136,8 @@ data class ProvisionedUser(
     val role: UserRole,
     val name: String,
     val nickname: String? = null,
+    val email: String? = null,
+    val mustSetupProfile: Boolean? = false,
     val bio: String? = null,
     val subjectDetails: String? = null,
     val className: String,
@@ -143,6 +151,37 @@ data class ProvisionedUser(
     val previousIds: List<String> = emptyList(),
     val promotedAt: String? = null
 )
+
+data class AdminOtpChallenge(
+    val email: String,
+    val schoolId: String,
+    val schoolName: String,
+    val maskedEmail: String,
+    val deliveredLive: Boolean = false
+)
+
+data class SchoolAnnouncement(
+    val id: String,
+    val title: String,
+    val message: String,
+    val imageUrl: String? = null,
+    val targetAudience: String = "all", // "all" | "teachers" | "students"
+    val showAsPopup: Boolean = true,
+    val schoolName: String? = null,
+    val schoolLogo: String? = null,
+    val createdAt: String = "",
+    val createdByName: String = "Principal",
+    val acknowledgedBy: List<String> = emptyList()
+)
+
+fun formatSchoolUserId(schoolNameOrPrefix: String, role: UserRole, numberValue: Int): String {
+    val letters = schoolNameOrPrefix.filter { it.isLetter() }
+    val initial = letters.firstOrNull()?.uppercaseChar() ?: 'M'
+    val roleTag = if (role == UserRole.teacher) 'T' else 'S'
+    val num = numberValue.coerceAtLeast(1)
+    val padded = if (num < 1000) num.toString().padStart(3, '0') else num.toString()
+    return "$initial$roleTag$padded"
+}
 
 data class IssuedCredential(
     val id: String,
@@ -417,6 +456,7 @@ data class WorkspacePayload(
     val watchlist: List<WatchlistStudent> = emptyList(),
     val directory: List<ProvisionedUser> = emptyList(),
     val notifications: List<UserNotification> = emptyList(),
+    val announcements: List<SchoolAnnouncement> = emptyList(),
     val studentRecentDays: List<StudentRecentDay> = emptyList(),
     val studentSubjects: List<StudentSubjectStat> = emptyList(),
     val studentYearSummary: StudentYearSummary? = null,

@@ -16,9 +16,11 @@ import androidx.compose.ui.unit.dp
 import com.markit.campus.model.*
 import com.markit.campus.ui.components.LockedModulesGrid
 import com.markit.campus.ui.components.ProfileEditorTab
+import com.markit.campus.ui.components.SchoolAnnouncementCard
 import com.markit.campus.ui.theme.*
 import com.markit.campus.viewmodel.MarkItUiState
 import com.markit.campus.viewmodel.MarkItViewModel
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,10 +121,32 @@ fun TeacherPortalScreen(
                     val myClasses = ui.classes.filter {
                         it.teacherId.equals(ui.currentUser.id, ignoreCase = true)
                     }
+                    val teacherAnnouncements = ui.announcements.filter { ann ->
+                        val aud = ann.targetAudience.lowercase(Locale.US)
+                        aud == "all" || aud == "teachers"
+                    }
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        if (teacherAnnouncements.isNotEmpty()) {
+                            item {
+                                Text(
+                                    "School Announcements (${teacherAnnouncements.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            items(teacherAnnouncements, key = { it.id }) { ann ->
+                                SchoolAnnouncementCard(
+                                    announcement = ann,
+                                    currentUserId = ui.currentUser.id,
+                                    fallbackSchoolName = ui.currentUser.schoolName,
+                                    fallbackSchoolLogo = ui.currentUser.schoolLogo,
+                                    onAcknowledge = { vm.acknowledgeAnnouncement(ann.id) }
+                                )
+                            }
+                        }
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

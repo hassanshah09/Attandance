@@ -13,6 +13,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
+sealed class LoginOutcome {
+    data class Authenticated(val token: String, val user: UserProfile) : LoginOutcome()
+    data class OtpRequired(val challenge: AdminOtpChallenge) : LoginOutcome()
+}
+
 sealed class WsEvent {
     data class Sync(
         val kind: String,
@@ -65,7 +70,7 @@ class MarkItApiClient(
         userId: String,
         password: String,
         deviceId: String? = null
-    ): Result<Pair<String, UserProfile>> = withContext(Dispatchers.IO) {
+    ): Result<LoginOutcome> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = mutableMapOf("userId" to userId, "password" to password)
             if (!deviceId.isNullOrBlank()) payload["deviceId"] = deviceId
@@ -74,8 +79,51 @@ class MarkItApiClient(
             client.newCall(req).execute().use { resp ->
                 val text = resp.body?.string() ?: "{}"
                 val obj = gson.fromJson(text, JsonObject::class.java)
+                if (resp.code == 202 || obj.get("requiresOtp")?.asBoolean == true) {
+                    val challenge = AdminOtpChallenge(
+                        email = obj.get("email")?.asString ?: userId,
+                        schoolId = obj.get("schoolId")?.asString ?: "",
+                        schoolName = obj.get("schoolName")?.asString ?: "School Portal",
+                        maskedEmail = obj.get("maskedEmail")?.asString ?: userId,
+                        deliveredLive = obj.get("deliveredLive")?.asBoolean ?: false
+                    )
+                    return@use LoginOutcome.OtpRequired(challenge)
+                }
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException(obj.get("error")?.asString ?: "Invalid ID or password")
+                    throw IllegalStateException(obj.get("error")?.asString ?: "Invalid credentials")
+                }
+                val token = obj.get("token").asString
+                val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
+                authToken = token
+                LoginOutcome.Authenticated(token, user)
+            }
+        }
+    }
+
+    suspend fun verifyAdminOtp(
+        email: String,
+        schoolId: String,
+        otp: String,
+        newPassword: String,
+        confirmPassword: String,
+        deviceId: String? = null
+    ): Result<Pair<String, UserProfile>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf(
+                "email" to email,
+                "schoolId" to schoolId,
+                "otp" to otp,
+                "newPassword" to newPassword,
+                "confirmPassword" to confirmPassword
+            )
+            if (!deviceId.isNullOrBlank()) payload["deviceId"] = deviceId
+            val body = gson.toJson(payload).toRequestBody(jsonMedia)
+            val req = Request.Builder().url("$baseUrl/api/auth/verify-admin-otp").post(body).build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(obj.get("error")?.asString ?: "OTP verification failed")
                 }
                 val token = obj.get("token").asString
                 val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
@@ -85,31 +133,91 @@ class MarkItApiClient(
         }
     }
 
-    suspend fun setupAdmin(
-        adminId: String,
-        name: String,
-        password: String,
-        deviceId: String? = null
-    ): Result<Pair<String, UserProfile>> = withContext(Dispatchers.IO) {
+    suspend fun resendAdminOtp(email: String, schoolId: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mapOf("email" to email, "schoolId" to schoolId)
+                val req = Request.Builder()
+                    .url("$baseUrl/api/auth/resend-admin-otp")
+                    .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    val obj = gson.fromJson(text, JsonObject::class.java)
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(obj.get("error")?.asString ?: "Could not resend OTP")
+                    }
+                    "OTP dispatched to ${obj.get("maskedEmail")?.asString ?: email}"
+                }
+            }
+        }
+
+    suspend fun completeStudentFirstLogin(
+        nickname: String,
+        newPassword: String,
+        confirmPassword: String
+    ): Result<UserProfile> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = mutableMapOf(
-                "adminId" to adminId,
-                "name" to name,
-                "password" to password
+            val payload = mapOf(
+                "nickname" to nickname,
+                "newPassword" to newPassword,
+                "confirmPassword" to confirmPassword
             )
-            if (!deviceId.isNullOrBlank()) payload["deviceId"] = deviceId
-            val body = gson.toJson(payload).toRequestBody(jsonMedia)
-            val req = Request.Builder().url("$baseUrl/api/auth/setup-admin").post(body).build()
+            val req = authedBuilder("/api/student/complete-first-login")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
             client.newCall(req).execute().use { resp ->
                 val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not complete setup"))
                 val obj = gson.fromJson(text, JsonObject::class.java)
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException(obj.get("error")?.asString ?: "Admin setup failed")
-                }
-                val token = obj.get("token").asString
-                val user = gson.fromJson(obj.get("user"), UserProfile::class.java)
-                authToken = token
-                token to user
+                gson.fromJson(obj.get("user"), UserProfile::class.java)
+            }
+        }
+    }
+
+    suspend fun createAnnouncement(
+        title: String,
+        message: String,
+        imageUrl: String?,
+        targetAudience: String,
+        showAsPopup: Boolean
+    ): Result<SchoolAnnouncement> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "title" to title,
+                "message" to message,
+                "targetAudience" to targetAudience,
+                "showAsPopup" to showAsPopup
+            )
+            if (!imageUrl.isNullOrBlank()) payload["imageUrl"] = imageUrl
+            val req = authedBuilder("/api/admin/announcements")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not publish announcement"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                gson.fromJson(obj.get("announcement"), SchoolAnnouncement::class.java)
+            }
+        }
+    }
+
+    suspend fun acknowledgeAnnouncement(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/announcements/$id/ack")
+                .post("{}".toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Could not acknowledge")
+            }
+        }
+    }
+
+    suspend fun deleteAnnouncement(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/admin/announcements/$id").delete().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Could not delete announcement")
             }
         }
     }

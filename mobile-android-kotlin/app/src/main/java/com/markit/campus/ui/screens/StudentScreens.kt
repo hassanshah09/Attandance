@@ -20,9 +20,11 @@ import com.markit.campus.ui.components.AttendanceWheelChart
 import com.markit.campus.ui.components.LockedModulesGrid
 import com.markit.campus.ui.components.MonthlyCatalogBarChart
 import com.markit.campus.ui.components.ProfileEditorTab
+import com.markit.campus.ui.components.SchoolAnnouncementCard
 import com.markit.campus.ui.theme.*
 import com.markit.campus.viewmodel.MarkItUiState
 import com.markit.campus.viewmodel.MarkItViewModel
+import java.util.Locale
 
 @Composable
 fun StudentPortalScreen(
@@ -88,7 +90,7 @@ fun StudentPortalScreen(
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (selectedTab) {
-                0 -> StudentDashboardTab(ui)
+                0 -> StudentDashboardTab(ui, vm)
                 1 -> StudentSubjectsTab(ui)
                 2 -> StudentLeaveTab(ui, vm)
                 3 -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
@@ -103,7 +105,7 @@ fun StudentPortalScreen(
 }
 
 @Composable
-private fun StudentDashboardTab(ui: MarkItUiState) {
+private fun StudentDashboardTab(ui: MarkItUiState, vm: MarkItViewModel) {
     val summary = ui.studentYearSummary
     val quota = ui.studentLeaveQuota
     val present = summary?.presentDays ?: ui.studentRecentDays.count { it.status == "Present" }
@@ -113,6 +115,10 @@ private fun StudentDashboardTab(ui: MarkItUiState) {
     val rate = summary?.attendanceRate ?: if (total > 0) (present * 100.0 / total) else 100.0
     val shortage = total > 0 && rate < 75.0
     val greetingName = ui.currentUser.nickname?.takeIf { it.isNotBlank() } ?: ui.currentUser.name
+    val studentAnnouncements = ui.announcements.filter { ann ->
+        val aud = ann.targetAudience.lowercase(Locale.US)
+        aud == "all" || aud == "students"
+    }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -176,6 +182,25 @@ private fun StudentDashboardTab(ui: MarkItUiState) {
                         modifier = Modifier.padding(14.dp)
                     )
                 }
+            }
+        }
+
+        if (studentAnnouncements.isNotEmpty()) {
+            item {
+                Text(
+                    "School Announcements (${studentAnnouncements.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(studentAnnouncements, key = { it.id }) { ann ->
+                SchoolAnnouncementCard(
+                    announcement = ann,
+                    currentUserId = ui.currentUser.id,
+                    fallbackSchoolName = ui.currentUser.schoolName,
+                    fallbackSchoolLogo = ui.currentUser.schoolLogo,
+                    onAcknowledge = { vm.acknowledgeAnnouncement(ann.id) }
+                )
             }
         }
 

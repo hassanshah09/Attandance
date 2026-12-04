@@ -27,7 +27,9 @@ import com.markit.campus.viewmodel.MarkItUiState
 fun LoginScreen(
     ui: MarkItUiState,
     onLogin: (String, String) -> Unit,
-    onSetupAdmin: (String, String, String) -> Unit,
+    onVerifyAdminOtp: (String, String, String) -> Unit,
+    onResendAdminOtp: () -> Unit,
+    onCancelAdminOtp: () -> Unit,
     onSubmitForgotPassword: (String, String?) -> Unit,
     onCheckForgotStatus: (String) -> Unit,
     onClearForgotStatus: () -> Unit,
@@ -36,15 +38,16 @@ fun LoginScreen(
 ) {
     var userId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var adminName by remember { mutableStateOf("School Principal & Admin") }
+    var otpCode by remember { mutableStateOf("") }
+    var newCustomPwd by remember { mutableStateOf("") }
+    var confirmCustomPwd by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var showServerDialog by remember { mutableStateOf(false) }
     var showForgotDialog by remember { mutableStateOf(false) }
     var forgotId by remember { mutableStateOf("") }
     var forgotReason by remember { mutableStateOf("") }
     var serverInput by remember(ui.serverUrl) { mutableStateOf(ui.serverUrl) }
-    var forceLoginMode by remember { mutableStateOf(false) }
-    val showSetupForm = ui.adminSetupRequired && !forceLoginMode
+    val otpChallenge = ui.adminOtpChallenge
 
     Box(
         modifier = Modifier
@@ -83,7 +86,7 @@ fun LoginScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "School Attendance Portal",
+                            text = "School Portal",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -116,16 +119,16 @@ fun LoginScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = if (showSetupForm) "Set Up Admin Account" else "Sign In to MarkIt",
+                        text = if (otpChallenge != null) "2-Step Admin Verification" else "Sign In to MarkIt",
                         style = MaterialTheme.typography.headlineMedium,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (showSetupForm)
-                            "Create your Admin account once to manage teachers, students, and daily attendance."
+                        text = if (otpChallenge != null)
+                            "Enter the 6-digit OTP sent to ${otpChallenge.maskedEmail} and set your new private password."
                         else
-                            "Enter your User ID and password to continue.",
+                            "Sign in with your Admin Email or School User ID (e.g. AS001).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -144,99 +147,124 @@ fun LoginScreen(
                         }
                     }
 
-                    if (showSetupForm) {
+                    if (otpChallenge != null) {
                         OutlinedTextField(
-                            value = adminName,
-                            onValueChange = { adminName = it },
-                            label = { Text("Administrator Name") },
+                            value = otpCode,
+                            onValueChange = { otpCode = it },
+                            label = { Text("6-Digit Email OTP Code") },
+                            leadingIcon = { Icon(Icons.Rounded.Pin, contentDescription = null) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp)
                         )
-                    }
-
-                    OutlinedTextField(
-                        value = userId,
-                        onValueChange = { userId = it },
-                        label = {
-                            Text(if (showSetupForm) "Admin ID" else "User ID")
-                        },
-                        leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("Password") },
-                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = "Show password"
+                        OutlinedTextField(
+                            value = newCustomPwd,
+                            onValueChange = { newCustomPwd = it },
+                            label = { Text("New Custom Password (min 6 chars)") },
+                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        OutlinedTextField(
+                            value = confirmCustomPwd,
+                            onValueChange = { confirmCustomPwd = it },
+                            label = { Text("Confirm New Password") },
+                            leadingIcon = { Icon(Icons.Rounded.LockReset, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "Show password"
+                                    )
+                                }
+                            },
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        Button(
+                            onClick = { onVerifyAdminOtp(otpCode, newCustomPwd, confirmCustomPwd) },
+                            enabled = !ui.isLoading && otpCode.isNotBlank() && newCustomPwd.length >= 6 && confirmCustomPwd.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            if (ui.isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    strokeWidth = 2.dp
                                 )
-                            }
-                        },
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    Button(
-                        onClick = {
-                            if (showSetupForm) {
-                                onSetupAdmin(userId.ifBlank { "admin" }, adminName, password)
                             } else {
-                                onLogin(userId.trim(), password)
+                                Text("Verify Email & Activate Portal", fontWeight = FontWeight.Bold)
                             }
-                        },
-                        enabled = !ui.isLoading && password.isNotBlank() && (showSetupForm || userId.isNotBlank()),
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        if (ui.isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text(
-                                text = if (showSetupForm) "Create Admin & Open" else "Sign In",
-                                fontWeight = FontWeight.Bold
-                            )
                         }
-                    }
-
-                    if (!showSetupForm) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (ui.adminSetupRequired) Arrangement.SpaceBetween else Arrangement.End,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            TextButton(onClick = onResendAdminOtp) { Text("Resend OTP") }
+                            TextButton(onClick = onCancelAdminOtp) { Text("Back to Sign In") }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = userId,
+                            onValueChange = { userId = it },
+                            label = { Text("Admin Email or User ID") },
+                            leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Password") },
+                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "Show password"
+                                    )
+                                }
+                            },
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+
+                        Button(
+                            onClick = { onLogin(userId.trim(), password) },
+                            enabled = !ui.isLoading && password.isNotBlank() && userId.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            if (ui.isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text("Sign In", fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (ui.adminSetupRequired) {
-                                TextButton(onClick = { forceLoginMode = false }) {
-                                    Text("Admin Setup")
-                                }
-                            }
                             TextButton(onClick = {
                                 forgotId = userId.trim()
                                 showForgotDialog = true
                             }) {
                                 Text("Forgot Password?")
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            TextButton(onClick = { forceLoginMode = true }) {
-                                Text("Teacher or Student? Sign In instead")
                             }
                         }
                     }
