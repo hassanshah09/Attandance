@@ -38,6 +38,7 @@ import {
   TeacherTab,
 } from './portal/renderViews';
 import { downloadVoucherAsPdf, downloadVoucherAsPng } from './portal/voucherCanvas';
+import { testFirestoreConnection } from './firebase';
 import {
   autoSyncActiveWorkspaceToFirestore,
   syncWorkspaceSnapshotToFirestore,
@@ -3914,6 +3915,7 @@ async function bootstrap() {
 
   void registerNotificationServiceWorker();
   setupFirstOpenNotificationPermissionPrompt();
+  void testFirestoreConnection();
   render();
 
   const statusRes = await api('/api/auth/status');

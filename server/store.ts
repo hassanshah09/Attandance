@@ -2318,7 +2318,7 @@ export class MarkItStore {
       const teacher = slot.teacherId ? byIdLower.get(slot.teacherId.toLowerCase()) : undefined;
       return {
         ...slot,
-        teacherName: teacher?.name || slot.teacherName || slot.teacherId,
+        teacherName: teacher?.name || slot.teacherName || 'To Be Assigned',
       };
     });
   }
@@ -2467,9 +2467,11 @@ export class MarkItStore {
         c.gradeLabel === user.className
     );
     const studentIdLower = user.id.toLowerCase();
+    const studentClassLower = (user.className || '').trim().toLowerCase();
+    const studentSectionLower = (user.sectionCode || '').trim().toLowerCase();
     const mySubjectClasses = this.computeEnrichedSubjectClasses(
       (sc) =>
-        sc.className === user.className &&
+        sc.className.trim().toLowerCase() === studentClassLower &&
         (!sc.targetStudentIds ||
           sc.targetStudentIds.length === 0 ||
           sc.targetStudentIds.some((id) => id.toLowerCase() === studentIdLower)),
@@ -2477,12 +2479,26 @@ export class MarkItStore {
     );
     const myCourseMaterials = allCourses.filter(
       (m) =>
-        m.className === user.className &&
+        m.className.trim().toLowerCase() === studentClassLower &&
         (!m.targetStudentIds ||
           m.targetStudentIds.length === 0 ||
           m.targetStudentIds.some((id) => id.toLowerCase() === studentIdLower))
     );
-    const myTimetable = allTimetable.filter((slot) => slot.className === user.className);
+    const classTimetable = allTimetable.filter(
+      (slot) => slot.className.trim().toLowerCase() === studentClassLower
+    );
+    const hasExactSectionPeriod =
+      Boolean(studentSectionLower) &&
+      classTimetable.some(
+        (slot) => !slot.isBreak && (slot.sectionCode || '').trim().toLowerCase() === studentSectionLower
+      );
+    const myTimetable = hasExactSectionPeriod
+      ? classTimetable.filter(
+          (slot) =>
+            slot.isBreak ||
+            (slot.sectionCode || '').trim().toLowerCase() === studentSectionLower
+        )
+      : classTimetable;
     const myChallans = allChallans.filter(
       (ch) => ch.studentId.toLowerCase() === user.id.toLowerCase()
     );

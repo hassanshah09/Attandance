@@ -176,7 +176,7 @@ service cloud.firestore {
         isValidId(data.targetUserId) && data.targetUserId.size() <= 64 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
-        data.type in ['promotion', 'attendance', 'leave', 'system', 'password_reset'] &&
+        data.type in ['promotion', 'attendance', 'leave', 'system', 'password_reset', 'fee', 'milestone', 'announcement'] &&
         data.read is bool &&
         data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
         data.updatedAt is timestamp;

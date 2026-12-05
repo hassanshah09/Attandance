@@ -159,7 +159,7 @@
         "targetUserId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "message": { "type": "string", "minLength": 1, "maxLength": 400 },
-        "type": { "type": "string", "enum": ["promotion", "attendance", "leave", "system", "password_reset"] },
+        "type": { "type": "string", "enum": ["promotion", "attendance", "leave", "system", "password_reset", "fee", "milestone", "announcement"] },
         "read": { "type": "boolean" },
         "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }

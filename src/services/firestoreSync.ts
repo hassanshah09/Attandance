@@ -9,7 +9,14 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { signInWithPopup } from 'firebase/auth';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+  testFirestoreConnection,
+} from '../firebase';
 import {
   AuditLogEvent,
   ClassSection,
@@ -39,6 +46,7 @@ export function isFirebaseAdminActive(): boolean {
 }
 
 export async function ensureAdminMemberDoc() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   const path = `admins/${user.uid}`;
@@ -376,7 +384,7 @@ export async function syncWorkspaceSnapshotToFirestore(params: {
 }
 
 let autoSyncRunning = false;
-export function autoSyncActiveWorkspaceToFirestore(params: {
+export async function autoSyncActiveWorkspaceToFirestore(params: {
   dateKey: string;
   classes: ClassSection[];
   leaveRequests: StudentLeaveRequest[];
@@ -385,15 +393,18 @@ export function autoSyncActiveWorkspaceToFirestore(params: {
   passwordResetRequests: PasswordResetRequest[];
   notifications: UserNotification[];
 }) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   if (!isFirebaseAdminActive() || autoSyncRunning) return;
   autoSyncRunning = true;
-  void syncWorkspaceSnapshotToFirestore({ ...params, promptLogin: false })
-    .catch(() => {
-      // keep background sync silent if popup/rules session expired
-    })
-    .finally(() => {
-      autoSyncRunning = false;
-    });
+  try {
+    const reachable = await testFirestoreConnection();
+    if (!reachable) return;
+    await syncWorkspaceSnapshotToFirestore({ ...params, promptLogin: false });
+  } catch {
+    // keep background sync silent if popup/rules session expired
+  } finally {
+    autoSyncRunning = false;
+  }
 }
 
 export function subscribeFirestoreDailyAttendance(

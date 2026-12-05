@@ -2007,7 +2007,7 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
     { id: 'today', label: 'My Attendance', shortLabel: 'Home', iconName: 'home' },
     { id: 'courses', label: 'My Class Courses', shortLabel: 'Courses', iconName: 'subjects' },
     { id: 'fees', label: 'Fees & Invoices', shortLabel: 'Fees', iconName: 'receipt' },
-    { id: 'classes', label: 'Timetable & Subjects', shortLabel: 'Schedule', iconName: 'schedule' },
+    { id: 'classes', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' },
     { id: 'leave', label: 'Apply Leave', shortLabel: 'Leave', iconName: 'leave' },
     { id: 'modules', label: 'More Features', shortLabel: 'More', iconName: 'grid' },
     { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' },
@@ -5538,9 +5538,15 @@ function renderStudentContent(state: PortalState): string {
           <h2 class="font-display text-xl sm:text-2xl font-bold text-white mt-1.5">My Class Courses &amp; Study Material</h2>
           <p class="text-xs text-slate-200 mt-0.5">Showing only subjects and PDFs/Links uploaded for ${esc(myClass)}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''}.</p>
         </div>
-        <div class="text-left sm:text-right shrink-0">
-          <span class="text-xs text-slate-300 block">Available Lessons</span>
-          <span class="font-display text-2xl font-extrabold text-amber-300 tabular-nums">${(state.courseMaterials || []).length}</span>
+        <div class="flex items-center gap-3 shrink-0">
+          <div class="text-left sm:text-right">
+            <span class="text-xs text-slate-300 block">Available Lessons</span>
+            <span class="font-display text-2xl font-extrabold text-amber-300 tabular-nums">${(state.courseMaterials || []).length}</span>
+          </div>
+          <button type="button" data-nav-tab="classes" class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+            ${icon('schedule', 'w-3.5 h-3.5')}
+            <span>View Timetable</span>
+          </button>
         </div>
       </div>
 
@@ -5750,9 +5756,15 @@ function renderStudentContent(state: PortalState): string {
       .slice()
       .sort((a, b) => a.startTime.localeCompare(b.startTime));
     return `
-      <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">My Timetable, Subjects &amp; Teachers</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">${esc(state.currentUser.className || 'Class')}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''} · Morning schedule (10:40–11:20 Break)</p>
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">My Timetable, Subjects &amp; Teachers</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">${esc(state.currentUser.className || 'Class')}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''} · Morning schedule (10:40–11:20 Break)</p>
+        </div>
+        <button type="button" data-nav-tab="courses" class="h-9 px-3.5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0">
+          ${icon('subjects', 'w-3.5 h-3.5 text-amber-300')}
+          <span>Open Class Courses (${(state.courseMaterials || []).length})</span>
+        </button>
       </div>
 
       ${
@@ -5823,6 +5835,10 @@ function renderStudentContent(state: PortalState): string {
 
   const usedLeaves = quota?.usedDays ?? ys?.leaveDaysUsed ?? 0;
   const maxLeaves = quota?.limit ?? ys?.annualLeaveLimit ?? state.annualLeaveLimit ?? DEFAULT_ANNUAL_LEAVE_LIMIT;
+  const homeSlots = (state.timetableSlots || []).slice().sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const homeMaterials = (state.courseMaterials || []).slice().sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  const homeSubjects = state.subjectClasses || [];
+  const studentClassLabel = state.currentUser.className || 'My Class';
 
   return `
     <div class="card-surface p-6 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg border border-amber-400/40">
@@ -5831,9 +5847,19 @@ function renderStudentContent(state: PortalState): string {
         <h2 class="font-display text-3xl font-extrabold tracking-tight text-white">${esc(state.currentUser.className || 'Student Class')}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''}</h2>
         <p class="text-xs text-slate-200">Student ID: <span class="font-mono font-bold text-amber-300">${esc(state.currentUser.id)}</span> · School: ${esc(state.currentUser.schoolName || state.currentUser.campusName)}</p>
       </div>
-      <div class="text-left sm:text-right shrink-0">
-        <span class="text-xs text-slate-300 block font-medium">Attendance Rate</span>
-        <span class="font-display text-3xl font-extrabold text-amber-400 tabular-nums">${rate}%</span>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <button type="button" data-nav-tab="classes" class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
+          ${icon('schedule', 'w-3.5 h-3.5')}
+          <span>Timetable (${homeSlots.filter((s) => !s.isBreak).length})</span>
+        </button>
+        <button type="button" data-nav-tab="courses" class="h-9 px-3.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+          ${icon('subjects', 'w-3.5 h-3.5 text-amber-300')}
+          <span>Courses (${homeMaterials.length})</span>
+        </button>
+        <div class="text-left sm:text-right pl-1">
+          <span class="text-[11px] text-slate-300 block font-medium">Attendance Rate</span>
+          <span class="font-display text-2xl font-extrabold text-amber-400 tabular-nums">${rate}%</span>
+        </div>
       </div>
     </div>
 
@@ -5852,6 +5878,124 @@ function renderStudentContent(state: PortalState): string {
       <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Present Days</span><p class="font-display text-2xl font-bold text-emerald-600 tabular-nums mt-1">${present}</p></div>
       <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Absent / Off</span><p class="font-display text-2xl font-bold text-red-600 tabular-nums mt-1">${absent}</p></div>
       <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Leaves Left</span><p class="font-display text-2xl font-bold text-amber-600 tabular-nums mt-1">${Math.max(0, maxLeaves - usedLeaves)} / ${maxLeaves}</p></div>
+    </div>
+
+    <div class="card-surface p-5 space-y-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="text-[#0a2463] dark:text-amber-400">${icon('schedule', 'w-4 h-4')}</span>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(studentClassLabel)} · Daily Class Timetable</h3>
+          </div>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Your class schedule including periods, teachers, rooms, and 10:40–11:20 Break</p>
+        </div>
+        <button type="button" data-nav-tab="classes" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-semibold text-[#0a2463] dark:text-amber-300 cursor-pointer self-start sm:self-auto shrink-0">
+          Full Timetable &amp; Teachers →
+        </button>
+      </div>
+      ${
+        homeSlots.length === 0
+          ? `<p class="text-xs text-slate-500 py-3">No timetable periods published for ${esc(studentClassLabel)} yet.</p>`
+          : `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+              ${homeSlots
+                .map(
+                  (slot) => `
+                <div class="p-3 rounded-xl border ${
+                  slot.isBreak
+                    ? 'bg-amber-50/75 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700'
+                    : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                } text-xs space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${slot.isBreak ? 'bg-amber-400 text-[#071947]' : 'bg-[#0a2463] text-white'}">${slot.isBreak ? 'BREAK' : `Period ${slot.periodNumber}`}</span>
+                    <span class="font-mono text-[11px] font-bold text-slate-600 dark:text-slate-300">${esc(slot.startTime)}–${esc(slot.endTime)}</span>
+                  </div>
+                  <p class="font-display font-bold text-sm text-slate-900 dark:text-white truncate">${esc(slot.subjectName)}</p>
+                  <p class="text-[11px] text-slate-500 truncate">${slot.isBreak ? 'School Recess Time' : `${esc(slot.teacherName || slot.teacherId || 'Faculty')} · ${esc(slot.room)}`}</p>
+                </div>`
+                )
+                .join('')}
+            </div>`
+      }
+    </div>
+
+    <div class="card-surface p-5 space-y-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="text-[#0a2463] dark:text-amber-400">${icon('subjects', 'w-4 h-4')}</span>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(studentClassLabel)} · My Class Courses (${homeMaterials.length})</h3>
+          </div>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Assigned subjects and latest PDFs or study links uploaded for your class</p>
+        </div>
+        <button type="button" data-nav-tab="courses" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer self-start sm:self-auto shrink-0">
+          Open All Courses →
+        </button>
+      </div>
+      ${
+        homeSubjects.length > 0
+          ? `<div class="flex flex-wrap gap-1.5">
+              ${homeSubjects
+                .map(
+                  (sc) => `<span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-200">${esc(sc.subjectName)} <span class="text-slate-400 font-normal">· ${esc(sc.teacherName)}</span></span>`
+                )
+                .join('')}
+            </div>`
+          : ''
+      }
+      ${
+        homeMaterials.length === 0
+          ? `<p class="text-xs text-slate-500 py-2">No course PDFs or study links uploaded for ${esc(studentClassLabel)} yet. Teacher uploads will show right here automatically.</p>`
+          : `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              ${homeMaterials
+                .slice(0, 4)
+                .map((m) => {
+                  const safeUrl = safeCourseExternalUrl(m.externalUrl);
+                  return `
+                <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 flex flex-col justify-between gap-3 text-xs">
+                  <div class="space-y-1">
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                      <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.subjectName)}</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-bold ${
+                        m.materialType === 'link'
+                          ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                          : m.pdfAccessMode === 'open_only'
+                          ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                      }">
+                        ${m.materialType === 'link' ? 'Web Link' : m.pdfAccessMode === 'open_only' ? 'PDF · Open Only' : 'PDF · View & Download'}
+                      </span>
+                    </div>
+                    <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
+                    <p class="text-[11px] text-slate-500">By ${esc(m.teacherName)} · ${esc(m.uploadDateKey)}</p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    ${
+                      m.materialType === 'link' && safeUrl
+                        ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5">
+                            ${icon('link', 'w-3.5 h-3.5')}
+                            <span>Open Link</span>
+                          </a>`
+                        : m.hasPdf
+                        ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-9 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                            ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
+                            <span>View PDF</span>
+                          </button>
+                          ${
+                            m.pdfAccessMode === 'open_and_download'
+                              ? `<button type="button" data-download-course-pdf="${esc(m.id)}" class="h-9 px-3 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
+                                  ${icon('download', 'w-3.5 h-3.5')}
+                                  <span>Save</span>
+                                </button>`
+                              : `<span class="px-2 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/40 text-[10px] font-semibold text-purple-700 dark:text-purple-300">Open Only</span>`
+                          }`
+                        : ''
+                    }
+                  </div>
+                </div>`;
+                })
+                .join('')}
+            </div>`
+      }
     </div>
 
     ${

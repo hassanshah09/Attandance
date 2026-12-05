@@ -25,6 +25,7 @@ function createPersistentDb(): Firestore {
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager(),
     }),
+    experimentalAutoDetectLongPolling: true,
   };
   try {
     return firestoreDatabaseId
@@ -288,7 +289,6 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
-  if (!auth.currentUser) return false;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
