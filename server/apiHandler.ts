@@ -3,6 +3,8 @@ import {
   type AnnouncementAudience,
   type AttendanceStatus,
   type BankProvider,
+  type CourseMaterialType,
+  type CoursePdfAccessMode,
   DEFAULT_RELATIVE_PASSWORD,
   type FeeChallanStatus,
   getTodayDateKey,
@@ -1941,13 +1943,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
-    const { id, className, subjectName, teacherId, schedule, room } = await readJsonBody<{
+    const { id, className, subjectName, teacherId, schedule, room, targetStudentIds } = await readJsonBody<{
       id?: string;
       className?: string;
       subjectName?: string;
       teacherId?: string;
       schedule?: string;
       room?: string;
+      targetStudentIds?: string[];
     }>(req);
     if (!className || !subjectName || !teacherId) {
       return jsonResponse({ error: 'Class, subject name, and teacher are required.' }, 400, cors);
@@ -1959,6 +1962,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       teacherId,
       schedule,
       room,
+      targetStudentIds,
       actorId: auth.userRecord.id,
     });
     if (!result) {
@@ -1994,6 +1998,119 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'subject:removed',
       message: 'Subject removed from schedule',
+    });
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  // ==================== COURSE & SYLLABUS UPLOAD ROUTES ====================
+  if (method === 'POST' && path === '/api/courses') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      subjectClassId?: string;
+      title?: string;
+      chapterOrTopic?: string;
+      description?: string;
+      materialType?: CourseMaterialType;
+      externalUrl?: string;
+      pdfDataUrl?: string;
+      pdfFileName?: string;
+      pdfSizeBytes?: number;
+      pdfAccessMode?: CoursePdfAccessMode;
+      targetStudentIds?: string[];
+      uploadDateKey?: string;
+    }>(req);
+
+    if (!body.subjectClassId || !body.title) {
+      return jsonResponse({ error: 'Subject assignment and material title are required.' }, 400, cors);
+    }
+
+    const result = auth.store.uploadCourseMaterial({
+      subjectClassId: body.subjectClassId,
+      actorId: auth.userRecord.id,
+      isAdmin: auth.userRecord.role === 'admin',
+      title: body.title,
+      chapterOrTopic: body.chapterOrTopic,
+      description: body.description,
+      materialType: body.materialType === 'link' ? 'link' : 'pdf',
+      externalUrl: body.externalUrl,
+      pdfDataUrl: body.pdfDataUrl,
+      pdfFileName: body.pdfFileName,
+      pdfSizeBytes: body.pdfSizeBytes,
+      pdfAccessMode: body.pdfAccessMode === 'open_only' ? 'open_only' : 'open_and_download',
+      targetStudentIds: body.targetStudentIds,
+      uploadDateKey: body.uploadDateKey,
+    });
+
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'course:uploaded',
+        message: `${result.teacherName} uploaded ${result.item.subjectName} (${result.item.className}): ${result.item.title}`,
+      },
+      {
+        title: `New ${result.item.subjectName} Course`,
+        body: `${result.teacherName} uploaded "${result.item.title}" for ${result.item.className}.`,
+        targetUserIds: ['admin', ...result.recipientStudentIds],
+      }
+    );
+
+    return jsonResponse({ ok: true, item: result.item }, 200, cors);
+  }
+
+  const courseFileMatch = /^\/api\/courses\/([^/]+)\/file$/.exec(path);
+  if (method === 'GET' && courseFileMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const isDownload = url.searchParams.get('download') === '1';
+    const fileRes = auth.store.getCourseMaterialFile(
+      decodeURIComponent(courseFileMatch[1]),
+      auth.userRecord,
+      isDownload
+    );
+    if ('error' in fileRes) {
+      return jsonResponse({ error: fileRes.error }, fileRes.status, cors);
+    }
+    const safeName = fileRes.fileName.replace(/["\\]/g, '_');
+    return new Response(new Uint8Array(fileRes.buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=300',
+        ...cors,
+      },
+    });
+  }
+
+  const courseDeleteMatch = /^\/api\/courses\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && courseDeleteMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const delRes = auth.store.deleteCourseMaterial(
+      decodeURIComponent(courseDeleteMatch[1]),
+      auth.userRecord.id,
+      auth.userRecord.role === 'admin'
+    );
+    if ('error' in delRes) {
+      return jsonResponse({ error: delRes.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'course:removed',
+      message: 'Course material removed',
     });
     return jsonResponse({ ok: true }, 200, cors);
   }

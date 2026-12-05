@@ -32,7 +32,7 @@ export const GRADE_CATALOG: GradeCatalogEntry[] = [
 ];
 
 export const PLATFORM_LAUNCH_DATE = '2027-03-02';
-export const FEATURE_ONBOARDING_VERSION = '2026-12-pak-suite-v3';
+export const FEATURE_ONBOARDING_VERSION = '2026-12-pak-suite-v4';
 
 export type SectionLetter = 'A' | 'B' | 'C';
 
@@ -271,6 +271,46 @@ export interface SubjectClass {
   schedule: string;
   room: string;
   enrolledCount: number;
+  targetStudentIds?: string[];
+}
+
+export type CourseMaterialType = 'pdf' | 'link';
+export type CoursePdfAccessMode = 'open_only' | 'open_and_download';
+
+export interface CourseMaterial {
+  id: string;
+  subjectClassId: string;
+  className: string;
+  sectionCode: string;
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
+  title: string;
+  chapterOrTopic?: string;
+  description?: string;
+  materialType: CourseMaterialType;
+  externalUrl?: string;
+  hasPdf: boolean;
+  pdfFileName?: string;
+  pdfSizeBytes?: number;
+  pdfAccessMode: CoursePdfAccessMode;
+  targetStudentIds?: string[];
+  uploadDateKey: string;
+  createdAt: string;
+  createdAtMs: number;
+}
+
+export interface TeacherCourseUploadStat {
+  teacherId: string;
+  teacherName: string;
+  teacherInitials: string;
+  assignedSubjectsCount: number;
+  assignedClasses: string[];
+  uploadsOnSelectedDate: number;
+  pdfsOnSelectedDate: number;
+  linksOnSelectedDate: number;
+  totalUploads: number;
+  lastUploadAt?: string;
 }
 
 export interface ClassInchargeAssignment {
@@ -291,22 +331,6 @@ export interface LockedModuleItem {
 }
 
 export const LOCKED_MODULES: LockedModuleItem[] = [
-  {
-    id: 'courses',
-    title: 'Courses & Syllabus',
-    subtitle: 'Term syllabus, chapter plan & study units',
-    audience: 'all',
-    description:
-      'Structured subject syllabus tracking, chapter outlines, and learning schedules will unlock in the upcoming release.',
-  },
-  {
-    id: 'content-upload',
-    title: 'Course Content & Notes',
-    subtitle: 'Teacher notes, worksheets & PDF uploads',
-    audience: 'all',
-    description:
-      'Teachers will be able to upload class notes, handouts, and study files for students to read inside the portal.',
-  },
   {
     id: 'exams',
     title: 'Exams & Report Cards',

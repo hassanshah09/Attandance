@@ -3,6 +3,8 @@ import {
   AnnouncementAudience,
   ASSETS,
   AttendanceStatus,
+  CourseMaterialType,
+  CoursePdfAccessMode,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   FEATURE_ONBOARDING_VERSION,
   formatSchoolUserId,
@@ -241,6 +243,19 @@ const state: PortalState = {
   adminNewUserNumber: '',
   bulkProvisionRole: 'student',
   schoolToDelete: null,
+  courseMaterials: [],
+  courseTeacherStats: [],
+  courseDateFilter: getTodayDateKey(),
+  courseClassFilter: 'All',
+  courseTeacherFilter: 'All',
+  courseAssignClass: 'Nursery',
+  courseSelectedSubjectId: '',
+  courseDraftType: 'pdf',
+  courseDraftPdfAccessMode: 'open_and_download',
+  courseDraftPdfDataUrl: '',
+  courseDraftPdfName: '',
+  courseDraftPdfSize: 0,
+  courseViewingMaterial: null,
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
@@ -526,6 +541,8 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.announcements = w.announcements || [];
   state.studentRecentDays = w.studentRecentDays || [];
   state.studentSubjects = w.studentSubjects || [];
+  state.courseMaterials = w.courseMaterials || [];
+  state.courseTeacherStats = w.courseTeacherStats || [];
   if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
     state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
   }
@@ -596,6 +613,8 @@ async function callOrQueueMutation(
           announcements: state.announcements,
           studentRecentDays: state.studentRecentDays,
           studentSubjects: state.studentSubjects,
+          courseMaterials: state.courseMaterials,
+          courseTeacherStats: state.courseTeacherStats,
         },
       });
     }
@@ -641,6 +660,8 @@ async function callOrQueueMutation(
           announcements: state.announcements,
           studentRecentDays: state.studentRecentDays,
           studentSubjects: state.studentSubjects,
+          courseMaterials: state.courseMaterials,
+          courseTeacherStats: state.courseTeacherStats,
         },
       });
     }
@@ -1023,6 +1044,18 @@ async function handleSignOut() {
   state.editingSchool = null;
   state.showLoginPassword = false;
   state.forceLoginMode = false;
+  state.courseMaterials = [];
+  state.courseTeacherStats = [];
+  state.courseClassFilter = 'All';
+  state.courseTeacherFilter = 'All';
+  state.courseSelectedSubjectId = '';
+  state.courseDraftPdfDataUrl = '';
+  state.courseDraftPdfName = '';
+  state.courseDraftPdfSize = 0;
+  if (state.courseViewingMaterial?.blobUrl) {
+    URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+  }
+  state.courseViewingMaterial = null;
   await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
   await clearDeviceUserInServiceWorker();
   const desktopBridge = (window as unknown as {
@@ -1580,6 +1613,10 @@ function bindEvents() {
       }
       state.activeClassId = null;
       state.mobileDrawerOpen = false;
+      if (tab === 'courses') {
+        state.courseClassFilter = 'All';
+        state.courseTeacherFilter = 'All';
+      }
       render();
       if (state.currentUser.role === 'admin' && state.adminTab === 'analytics' && !state.yearAnalytics) {
         void fetchYearAnalytics();
@@ -2171,6 +2208,61 @@ function bindEvents() {
     } else if (act === 'print-invoice') {
       el.onclick = () => {
         window.print();
+      };
+    } else if (act === 'open-feature-popup') {
+      el.onclick = () => {
+        state.postLoginSlide = 0;
+        state.postLoginOnboardingOpen = true;
+        render();
+      };
+    } else if (act === 'course-date-filter') {
+      el.onchange = () => {
+        state.courseDateFilter = (el as HTMLInputElement).value || getTodayDateKey();
+        render();
+      };
+    } else if (act === 'course-date-today') {
+      el.onclick = () => {
+        state.courseDateFilter = getTodayDateKey();
+        render();
+      };
+    } else if (act === 'course-date-all') {
+      el.onclick = () => {
+        state.courseDateFilter = 'All';
+        render();
+      };
+    } else if (act === 'course-assign-class') {
+      el.onchange = () => {
+        state.courseAssignClass = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'course-class-filter') {
+      el.onchange = () => {
+        state.courseClassFilter = (el as HTMLSelectElement).value || 'All';
+        render();
+      };
+    } else if (act === 'course-teacher-filter') {
+      el.onchange = () => {
+        state.courseTeacherFilter = (el as HTMLSelectElement).value || 'All';
+        render();
+      };
+    } else if (act === 'course-select-subject') {
+      el.onchange = () => {
+        state.courseSelectedSubjectId = (el as HTMLSelectElement).value || '';
+      };
+    } else if (act === 'clear-course-pdf') {
+      el.onclick = () => {
+        state.courseDraftPdfDataUrl = '';
+        state.courseDraftPdfName = '';
+        state.courseDraftPdfSize = 0;
+        render();
+      };
+    } else if (act === 'close-course-pdf-modal') {
+      el.onclick = () => {
+        if (state.courseViewingMaterial?.blobUrl) {
+          URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+        }
+        state.courseViewingMaterial = null;
+        render();
       };
     }
   });
@@ -3552,6 +3644,257 @@ function bindEvents() {
       showToast(res.data?.error || 'Failed to reset school data');
     }
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-course-teacher-pick]').forEach((el) => {
+    el.onclick = () => {
+      state.courseTeacherFilter = el.dataset.courseTeacherPick || 'All';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pick-teacher-subject]').forEach((el) => {
+    el.onclick = () => {
+      state.courseSelectedSubjectId = el.dataset.pickTeacherSubject || '';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-course-subject-chip]').forEach((el) => {
+    el.onclick = () => {
+      state.courseClassFilter = el.dataset.courseSubjectChip || 'All';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-course-draft-type]').forEach((el) => {
+    el.onclick = () => {
+      state.courseDraftType = (el.dataset.courseDraftType === 'link' ? 'link' : 'pdf') as CourseMaterialType;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-course-access-mode]').forEach((el) => {
+    el.onclick = () => {
+      state.courseDraftPdfAccessMode = (
+        el.dataset.courseAccessMode === 'open_only' ? 'open_only' : 'open_and_download'
+      ) as CoursePdfAccessMode;
+      render();
+    };
+  });
+
+  const teacherCoursePdfInput = document.getElementById('teacher-course-pdf-input') as HTMLInputElement | null;
+  if (teacherCoursePdfInput) {
+    teacherCoursePdfInput.onchange = () => {
+      const file = teacherCoursePdfInput.files?.[0];
+      if (!file) return;
+      const isPdf =
+        file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      if (!isPdf) {
+        showToast('Please select a valid PDF document (.pdf)');
+        teacherCoursePdfInput.value = '';
+        return;
+      }
+      if (file.size > 4.5 * 1024 * 1024) {
+        showToast('PDF file is too large (maximum 4.5 MB)');
+        teacherCoursePdfInput.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => {
+        showToast('Could not read selected PDF file');
+      };
+      reader.onload = () => {
+        state.courseDraftPdfDataUrl = String(reader.result || '');
+        state.courseDraftPdfName = file.name;
+        state.courseDraftPdfSize = file.size;
+        render();
+      };
+      reader.readAsDataURL(file);
+    };
+  }
+
+  document.getElementById('admin-assign-course-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'assign-course') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const className = String(fd.get('className') || 'Nursery');
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const teacherId = String(fd.get('teacherId') || '').trim();
+    const schedule = String(fd.get('schedule') || '').trim() || undefined;
+    const room = String(fd.get('room') || '').trim() || undefined;
+    const targetStudentIds = fd
+      .getAll('targetStudentIds')
+      .map((v) => String(v).trim())
+      .filter(Boolean);
+
+    if (!subjectName || !teacherId) {
+      showToast('Please enter Subject Name and choose a Teacher');
+      return;
+    }
+
+    state.busyAction = 'assign-course';
+    render();
+    const res = await api('/api/admin/subjects', {
+      method: 'POST',
+      body: JSON.stringify({
+        className,
+        subjectName,
+        teacherId,
+        schedule: schedule || 'Course Syllabus',
+        room: room || 'Assigned Class',
+        targetStudentIds: targetStudentIds.length > 0 ? targetStudentIds : undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(
+        targetStudentIds.length > 0
+          ? `Course assigned to ${targetStudentIds.length} student(s) in ${className}`
+          : `Course assigned to all students in ${className}`
+      );
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not assign course');
+    }
+  });
+
+  document.getElementById('teacher-upload-course-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'upload-course') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const subjectClassId = String(fd.get('subjectClassId') || '').trim();
+    const title = String(fd.get('title') || '').trim();
+    const chapterOrTopic = String(fd.get('chapterOrTopic') || '').trim() || undefined;
+    const description = String(fd.get('description') || '').trim() || undefined;
+    const uploadDateKey = String(fd.get('uploadDateKey') || getTodayDateKey()).trim();
+    const materialType = state.courseDraftType;
+    const externalUrl = String(fd.get('externalUrl') || '').trim();
+
+    if (!subjectClassId || !title) {
+      showToast('Please choose an assigned subject and enter a course title');
+      return;
+    }
+    if (materialType === 'pdf' && !state.courseDraftPdfDataUrl) {
+      showToast('Please select a PDF file to upload');
+      return;
+    }
+    if (materialType === 'link' && !/^https?:\/\//i.test(externalUrl)) {
+      showToast('Please enter a valid link starting with http:// or https://');
+      return;
+    }
+
+    state.busyAction = 'upload-course';
+    render();
+    const res = await api('/api/courses', {
+      method: 'POST',
+      body: JSON.stringify({
+        subjectClassId,
+        title,
+        chapterOrTopic,
+        description,
+        uploadDateKey,
+        materialType,
+        externalUrl: materialType === 'link' ? externalUrl : undefined,
+        pdfDataUrl: materialType === 'pdf' ? state.courseDraftPdfDataUrl : undefined,
+        pdfFileName: materialType === 'pdf' ? state.courseDraftPdfName : undefined,
+        pdfSizeBytes: materialType === 'pdf' ? state.courseDraftPdfSize : undefined,
+        pdfAccessMode: state.courseDraftPdfAccessMode,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.courseDraftPdfDataUrl = '';
+      state.courseDraftPdfName = '';
+      state.courseDraftPdfSize = 0;
+      await reloadWorkspace();
+      showToast('Course material uploaded & shared with assigned students!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not upload course material');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-view-course-pdf]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.viewCoursePdf;
+      if (!id || !authToken) return;
+      const item = state.courseMaterials.find((m) => m.id === id);
+      if (!item) return;
+      showToast('Opening PDF...');
+      try {
+        const resp = await fetch(buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file`), {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          showToast(err?.error || 'Could not open PDF');
+          return;
+        }
+        const blob = await resp.blob();
+        if (state.courseViewingMaterial?.blobUrl) {
+          URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+        }
+        const blobUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+        state.courseViewingMaterial = { item, blobUrl };
+        render();
+      } catch {
+        showToast('Network error while loading PDF');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-course-pdf]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.downloadCoursePdf;
+      if (!id || !authToken) return;
+      const item = state.courseMaterials.find((m) => m.id === id);
+      try {
+        const resp = await fetch(
+          buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file?download=1`),
+          {
+            headers: { Authorization: `Bearer ${authToken}` },
+          }
+        );
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          showToast(err?.error || 'Download is restricted for this file');
+          return;
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = item?.pdfFileName || `course-${id}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('Course PDF downloaded');
+      } catch {
+        showToast('Network error while downloading PDF');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-course]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.deleteCourse;
+      if (!id) return;
+      const res = await api(`/api/courses/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        if (state.courseViewingMaterial?.item.id === id) {
+          URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+          state.courseViewingMaterial = null;
+        }
+        await reloadWorkspace();
+        showToast('Course material removed');
+      } else {
+        showToast(res.data?.error || 'Could not remove course material');
+      }
+    };
   });
 }
 

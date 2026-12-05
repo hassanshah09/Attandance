@@ -67,27 +67,6 @@ data class LockedModuleItem(
 
 val LOCKED_MODULES = listOf(
     LockedModuleItem(
-        id = "courses",
-        title = "Courses & Syllabus",
-        subtitle = "Term syllabus, chapter plan & study units",
-        audience = "all",
-        description = "Structured subject syllabus tracking, chapter outlines, and learning schedules will unlock in the upcoming release."
-    ),
-    LockedModuleItem(
-        id = "content-upload",
-        title = "Course Content & Notes",
-        subtitle = "Teacher notes, worksheets & PDF uploads",
-        audience = "all",
-        description = "Teachers will be able to upload class notes, handouts, and study files for students to read inside the portal."
-    ),
-    LockedModuleItem(
-        id = "fees",
-        title = "Fee & Challan Module",
-        subtitle = "Monthly fee vouchers, receipts & dues status",
-        audience = "all",
-        description = "Fee voucher generation, payment receipts, and dues reminders are locked for an upcoming update."
-    ),
-    LockedModuleItem(
         id = "exams",
         title = "Exams & Report Cards",
         subtitle = "Test marks, grade sheets & term results",
@@ -100,13 +79,6 @@ val LOCKED_MODULES = listOf(
         subtitle = "Class tasks & parent homework notices",
         audience = "all",
         description = "Daily homework diary entries shared with students and parents will be added soon."
-    ),
-    LockedModuleItem(
-        id = "timetable",
-        title = "Full Campus Timetable",
-        subtitle = "Weekly period slots & room schedules",
-        audience = "all",
-        description = "Complete weekly bell schedule and teacher substitution management are coming soon."
     )
 )
 

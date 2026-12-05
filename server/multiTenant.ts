@@ -385,6 +385,8 @@ export class MarkItMultiTenantManager {
     timetableSlots: [];
     bankAccounts: [];
     feeChallans: [];
+    courseMaterials: [];
+    courseTeacherStats: [];
     leaveRequests: [];
     passwordResetRequests: [];
     auditEvents: [];
@@ -409,6 +411,8 @@ export class MarkItMultiTenantManager {
       timetableSlots: [],
       bankAccounts: [],
       feeChallans: [],
+      courseMaterials: [],
+      courseTeacherStats: [],
       leaveRequests: [],
       passwordResetRequests: [],
       auditEvents: [],

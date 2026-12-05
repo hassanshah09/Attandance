@@ -8,6 +8,9 @@ import {
   ClassInchargeAssignment,
   ClassSection,
   ClassSectionConfig,
+  CourseMaterial,
+  CourseMaterialType,
+  CoursePdfAccessMode,
   DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
@@ -38,6 +41,7 @@ import {
   SubjectClass,
   SuperAdminOverviewPayload,
   TeacherAllocation,
+  TeacherCourseUploadStat,
   ThemeMode,
   TimetableSlot,
   UserLeaveQuota,
@@ -53,6 +57,7 @@ export type AdminTab =
   | 'registry'
   | 'analytics'
   | 'fees'
+  | 'courses'
   | 'announcements'
   | 'incharges'
   | 'subjects'
@@ -60,8 +65,8 @@ export type AdminTab =
   | 'reports'
   | 'modules'
   | 'profile';
-export type TeacherTab = 'today' | 'leaves' | 'subjects' | 'alerts' | 'modules' | 'profile';
-export type StudentTab = 'today' | 'classes' | 'fees' | 'leave' | 'modules' | 'profile';
+export type TeacherTab = 'today' | 'courses' | 'leaves' | 'subjects' | 'alerts' | 'modules' | 'profile';
+export type StudentTab = 'today' | 'courses' | 'classes' | 'fees' | 'leave' | 'modules' | 'profile';
 export type SuperAdminTab = 'schools' | 'create';
 
 export interface OfflineQueuedAction {
@@ -207,6 +212,19 @@ export interface PortalState {
   adminNewUserNumber: string;
   bulkProvisionRole: 'student' | 'teacher';
   schoolToDelete: SchoolTenant | null;
+  courseMaterials: CourseMaterial[];
+  courseTeacherStats: TeacherCourseUploadStat[];
+  courseDateFilter: string;
+  courseClassFilter: string;
+  courseTeacherFilter: string;
+  courseAssignClass: string;
+  courseSelectedSubjectId: string;
+  courseDraftType: CourseMaterialType;
+  courseDraftPdfAccessMode: CoursePdfAccessMode;
+  courseDraftPdfDataUrl: string;
+  courseDraftPdfName: string;
+  courseDraftPdfSize: number;
+  courseViewingMaterial: { item: CourseMaterial; blobUrl: string } | null;
 }
 
 export function esc(val: unknown): string {
@@ -216,6 +234,68 @@ export function esc(val: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function safeCourseExternalUrl(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return u.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function formatCourseBytes(bytes?: number): string {
+  const b = Number(bytes || 0);
+  if (b <= 0) return '';
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function computeTeacherCourseStatsForDate(state: PortalState, dateKey: string): TeacherCourseUploadStat[] {
+  const teachers = state.directory.filter((u) => u.role === 'teacher');
+  if (teachers.length === 0 && state.courseTeacherStats.length > 0 && dateKey === state.selectedDate) {
+    return state.courseTeacherStats;
+  }
+  const materials = state.courseMaterials || [];
+  const subjects = state.subjectClasses || [];
+  return teachers
+    .map((t) => {
+      const assigned = subjects.filter((s) => s.teacherId.toLowerCase() === t.id.toLowerCase());
+      const mine = materials.filter((m) => m.teacherId.toLowerCase() === t.id.toLowerCase());
+      const onDate = mine.filter((m) => m.uploadDateKey === dateKey);
+      const sorted = mine.slice().sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      const initials = (t.name || t.id)
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((p) => p[0]?.toUpperCase() || '')
+        .join('') || 'T';
+      return {
+        teacherId: t.id,
+        teacherName: t.name,
+        teacherInitials: initials,
+        assignedSubjectsCount: assigned.length,
+        assignedClasses: Array.from(new Set(assigned.map((s) => s.className))),
+        uploadsOnSelectedDate: onDate.length,
+        pdfsOnSelectedDate: onDate.filter((m) => m.materialType === 'pdf').length,
+        linksOnSelectedDate: onDate.filter((m) => m.materialType === 'link').length,
+        totalUploads: mine.length,
+        lastUploadAt: sorted[0]?.createdAt,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.uploadsOnSelectedDate - a.uploadsOnSelectedDate ||
+        b.totalUploads - a.totalUploads ||
+        a.teacherName.localeCompare(b.teacherName)
+    );
 }
 
 type IconName =
@@ -263,7 +343,9 @@ type IconName =
   | 'receipt'
   | 'dots'
   | 'printer'
-  | 'swap';
+  | 'swap'
+  | 'link'
+  | 'file-text';
 
 function icon(name: IconName, cls = 'w-4 h-4'): string {
   const paths: Record<IconName, string> = {
@@ -357,6 +439,10 @@ function icon(name: IconName, cls = 'w-4 h-4'): string {
       '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
     swap:
       '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
+    link:
+      '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    'file-text':
+      '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/>',
   };
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true">${paths[name]}</svg>`;
 }
@@ -424,9 +510,31 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
   > = {
     admin: [
       {
-        badge: 'What’s New · Principal Suite',
+        badge: 'Complete School Suite · Attendance, Fees & Courses',
         title: `Welcome to ${schoolName}`,
-        subtitle: 'Clean 30-student classes, single-class incharge rules, and 2nd March 2027 milestone tracking.',
+        subtitle: 'Everything active in one portal: Daily Attendance, Fee Vouchers (PDF/PNG), and Courses & Syllabus Tracking.',
+        items: [
+          {
+            icon: 'classes',
+            title: 'Attendance & Leaves Management',
+            desc: 'Take daily roll call per dedicated Class Teacher, approve Leaves (L), and view yearly attendance charts.',
+          },
+          {
+            icon: 'receipt',
+            title: 'Fee Challans & PDF / PNG Voucher Downloads',
+            desc: 'Launch fees per class or student, apply Scholarships, manage Bank/Easypaisa/JazzCash accounts, and download PDF/PNG vouchers.',
+          },
+          {
+            icon: 'subjects',
+            title: 'Courses & Syllabus + Daily Teacher Upload Tracker',
+            desc: 'Assign classes/subjects (Nursery, Class 1–12) to teachers, view all PDFs & Links, and check how much each teacher uploaded today.',
+          },
+        ],
+      },
+      {
+        badge: 'Campus Rules & Customization',
+        title: 'Sections, Timetable & Branding',
+        subtitle: 'Manage sections A–C, 08:00 AM Pakistani school schedule, and your custom school logo.',
         items: [
           {
             icon: 'roster',
@@ -435,83 +543,61 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
           },
           {
             icon: 'grid',
-            title: 'Sections A, B & C (Max 100/Section)',
-            desc: 'Enable sections per class, move students cleanly, and reset student/teacher IDs safely.',
+            title: 'Sections A, B & C + Targeted Course Access',
+            desc: 'Enable sections per class, assign courses to an entire class or selected students, and safeguard student IDs.',
           },
           {
             icon: 'upload',
-            title: 'Custom School Logo in Profile',
-            desc: 'Upload your official school emblem once — all your teachers and students see it everywhere.',
-          },
-        ],
-      },
-      {
-        badge: 'Fees & Pakistani Timetable',
-        title: 'Fee Invoices & Academic Schedule',
-        subtitle: 'Complete Principal-to-Student billing and standard 08:00 AM Pakistani school periods.',
-        items: [
-          {
-            icon: 'receipt',
-            title: 'Fee Launch + 3-Dots Menu',
-            desc: 'Launch class or student challans, apply Scholarships (e.g. 30% off), and add Easypaisa/JazzCash/Bank accounts.',
-          },
-          {
-            icon: 'lock',
-            title: 'Overdue Fee Lock Policy',
-            desc: 'Students past their fee due date are automatically locked with direct Family Invoice & TRX receipt submission.',
-          },
-          {
-            icon: 'schedule',
-            title: 'Editable Pakistani Timetable',
-            desc: '6 periods (10:40–11:20 Break, Class 8 Period 6 = 1 Hour) editable anytime under Class Subjects.',
+            title: 'Custom School Logo & Announcements',
+            desc: 'Upload your school emblem once in Profile and send instant announcements across mobile & desktop.',
           },
         ],
       },
     ],
     teacher: [
       {
-        badge: 'Faculty Portal · Updated',
-        title: 'Your Focused Class Teacher Desk',
-        subtitle: 'Each Class Teacher now manages one dedicated class for daily roll call — zero clutter.',
+        badge: 'Faculty Portal · Attendance, Fees & Courses',
+        title: 'Your Teacher Desk & Course Uploads',
+        subtitle: 'Manage daily attendance, student leaves, and upload PDF/Link courses for your Admin-assigned classes.',
         items: [
           {
             icon: 'classes',
-            title: 'One Dedicated Attendance Class',
-            desc: 'Take daily roll call for your single assigned class section without extra classes crowding your screen.',
+            title: 'Daily Attendance & Automatic Leave (L)',
+            desc: 'Mark daily roll call for your assigned class; approved student leaves automatically appear as Leave (L).',
           },
           {
-            icon: 'leave',
-            title: 'Leaves Mark Attendance as Leave (L)',
-            desc: 'Accepting a student leave for today or tomorrow automatically marks them as Leave (L) on the sheet.',
+            icon: 'subjects',
+            title: 'Courses & Syllabus Upload (PDF & Links)',
+            desc: 'Upload PDFs or web links only for subjects assigned by Admin — choose Open Only (view-only) or Open & Download for students.',
           },
           {
-            icon: 'schedule',
-            title: 'Pakistani Bell Timetable & School Branding',
-            desc: 'View your assigned teaching schedule with the 10:40–11:20 Break and your Principal’s school logo.',
+            icon: 'receipt',
+            title: 'School Fees, Timetable & Instant Alerts',
+            desc: 'Students receive Fee Vouchers (PDF/PNG) from Principal while you follow the Pakistani bell timetable.',
           },
         ],
       },
     ],
     student: [
       {
-        badge: 'Student Portal · New Features',
+        badge: 'Student Portal · Attendance, Fees & Courses',
         title: `Welcome, ${state.currentUser.nickname || state.currentUser.name}`,
-        subtitle: `${state.currentUser.className || 'Class'}${state.currentUser.sectionCode ? ` · Section ${state.currentUser.sectionCode}` : ''} · Updated schedule, leaves & family fee invoices.`,
+        subtitle: `${state.currentUser.className || 'Class'}${state.currentUser.sectionCode ? ` · Section ${state.currentUser.sectionCode}` : ''} · All active features unlocked for your class.`,
         items: [
           {
+            icon: 'subjects',
+            title: 'Class Courses & Syllabus (PDF & Links)',
+            desc: `View PDFs and open study links uploaded by your teachers specifically for ${state.currentUser.className || 'your class'}, on mobile or desktop.`,
+          },
+          {
             icon: 'receipt',
-            title: 'Fees & Stylish Family Invoices',
-            desc: 'View itemized fee challans, Scholarships, Principal’s bank accounts, and submit TRX payment proof.',
+            title: 'Fees & Challans (Download PDF / PNG)',
+            desc: 'Check fee challans, scholarships, and Principal bank accounts — download official Fee Vouchers as PDF or PNG and submit TRX proof.',
           },
           {
-            icon: 'leave',
-            title: 'Today & Next-Day Leave Requests',
-            desc: 'Request leave for Today or Tomorrow; when approved, your attendance is marked Leave (L).',
-          },
-          {
-            icon: 'schedule',
-            title: 'Class Timetable & 2nd March 2027 Countdown',
-            desc: 'Check all 6 periods + 10:40–11:20 Break under Timetable & Subjects.',
+            icon: 'classes',
+            title: 'Daily Attendance & Leave Requests',
+            desc: 'Track your daily attendance history, apply for Today or Next-Day leave, and view your class timetable.',
           },
         ],
       },
@@ -520,12 +606,12 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
       {
         badge: 'Platform Control',
         title: 'Multi-School Tenant Overview',
-        subtitle: 'Provision isolated schools, monitor capacities, and track the 2nd March 2027 platform launch.',
+        subtitle: 'Provision isolated schools, monitor capacities, and manage Attendance, Fees & Courses portals.',
         items: [
           {
             icon: 'shield',
             title: 'Tenant Isolation & Plan Control',
-            desc: 'Lock, extend, or adjust student/teacher quotas per registered campus.',
+            desc: 'Lock, extend, or adjust student/teacher quotas per registered campus with WhatsApp support details.',
           },
         ],
       },
@@ -1894,13 +1980,14 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
     return [
       { id: 'overview', label: 'Dashboard', shortLabel: 'Home', iconName: 'overview' },
       { id: 'registry', label: "Today's Attendance", shortLabel: 'Today', iconName: 'classes' },
-      { id: 'announcements', label: 'Announcements', shortLabel: 'Alerts', iconName: 'bell-ring' },
       { id: 'fees', label: 'Fees & Challans', shortLabel: 'Fees', iconName: 'receipt' },
+      { id: 'courses', label: 'Courses & Syllabus', shortLabel: 'Courses', iconName: 'subjects' },
+      { id: 'announcements', label: 'Announcements', shortLabel: 'Alerts', iconName: 'bell-ring' },
       { id: 'analytics', label: 'Yearly Attendance', shortLabel: 'Yearly', iconName: 'chart' },
       { id: 'reports', label: 'Leaves & Settings', shortLabel: 'Leaves', iconName: 'audit' },
       { id: 'directory', label: 'Users & Passwords', shortLabel: 'Users', iconName: 'directory' },
       { id: 'incharges', label: 'Class Teachers', shortLabel: 'Teachers', iconName: 'roster' },
-      { id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'subjects' },
+      { id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' },
       { id: 'modules', label: 'More Features', shortLabel: 'More', iconName: 'grid' },
       { id: 'profile', label: 'My Profile & Logo', shortLabel: 'Profile', iconName: 'profile' },
     ];
@@ -1908,8 +1995,9 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
   if (role === 'teacher') {
     return [
       { id: 'today', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
+      { id: 'courses', label: 'Courses & Upload', shortLabel: 'Courses', iconName: 'subjects' },
       { id: 'leaves', label: 'Leave Requests', shortLabel: 'Leaves', iconName: 'leave' },
-      { id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Schedule', iconName: 'subjects' },
+      { id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Schedule', iconName: 'schedule' },
       { id: 'alerts', label: 'Notifications', shortLabel: 'Alerts', iconName: 'alerts' },
       { id: 'modules', label: 'More Features', shortLabel: 'More', iconName: 'grid' },
       { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' },
@@ -1917,8 +2005,9 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
   }
   return [
     { id: 'today', label: 'My Attendance', shortLabel: 'Home', iconName: 'home' },
-    { id: 'classes', label: 'Timetable & Subjects', shortLabel: 'Schedule', iconName: 'subjects' },
+    { id: 'courses', label: 'My Class Courses', shortLabel: 'Courses', iconName: 'subjects' },
     { id: 'fees', label: 'Fees & Invoices', shortLabel: 'Fees', iconName: 'receipt' },
+    { id: 'classes', label: 'Timetable & Subjects', shortLabel: 'Schedule', iconName: 'schedule' },
     { id: 'leave', label: 'Apply Leave', shortLabel: 'Leave', iconName: 'leave' },
     { id: 'modules', label: 'More Features', shortLabel: 'More', iconName: 'grid' },
     { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' },
@@ -2283,6 +2372,7 @@ export function renderAppShell(state: PortalState): string {
       ${renderAnnouncementPopupModal(state)}
       ${renderStudentFirstLoginModal(state)}
       ${renderDeleteSchoolModal(state)}
+      ${renderCoursePdfViewerModal(state)}
 
       <div class="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#070d1b]">
         <header class="topbar-suited sticky top-0 z-30 h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3 no-print">
@@ -2309,6 +2399,15 @@ export function renderAppShell(state: PortalState): string {
             ${
               role !== 'superadmin'
                 ? `<button
+              type="button"
+              data-action="open-feature-popup"
+              title="Attendance, Fees &amp; Courses Guide"
+              class="h-10 px-2.5 sm:px-3 rounded-xl border border-[#0a2463]/20 dark:border-amber-400/35 bg-[#0a2463]/5 dark:bg-amber-400/10 hover:bg-[#0a2463]/10 text-[#0a2463] dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              ${icon('grid', 'w-3.5 h-3.5')}
+              <span class="hidden md:inline">Features</span>
+            </button>
+            <button
               type="button"
               data-action="enable-push-notifications"
               title="Enable Background Device Notifications"
@@ -3428,6 +3527,333 @@ function renderAdminContent(state: PortalState): string {
                   </div>`
                     )
                     .join('')
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.adminTab === 'courses') {
+    const dateFilter = state.courseDateFilter || getTodayDateKey();
+    const teachers = state.directory.filter((u) => u.role === 'teacher');
+    const assignClass = state.courseAssignClass || 'Nursery';
+    const classStudents = state.directory.filter(
+      (u) => u.role === 'student' && u.className === assignClass
+    );
+    const teacherStats = computeTeacherCourseStatsForDate(state, dateFilter);
+    const uploadsOnDateCount = teacherStats.reduce((sum, s) => sum + s.uploadsOnSelectedDate, 0);
+    const pdfsOnDateCount = teacherStats.reduce((sum, s) => sum + s.pdfsOnSelectedDate, 0);
+    const linksOnDateCount = teacherStats.reduce((sum, s) => sum + s.linksOnSelectedDate, 0);
+    const activeTeachersCount = teacherStats.filter((s) => s.uploadsOnSelectedDate > 0).length;
+
+    const assignedCourses = state.subjectClasses.filter(
+      (sc) => state.courseClassFilter === 'All' || sc.className === state.courseClassFilter
+    );
+    const filteredMaterials = (state.courseMaterials || []).filter((m) => {
+      if (state.courseClassFilter !== 'All' && m.className !== state.courseClassFilter) return false;
+      if (
+        state.courseTeacherFilter !== 'All' &&
+        m.teacherId.toLowerCase() !== state.courseTeacherFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (state.courseDateFilter && state.courseDateFilter !== 'All' && m.uploadDateKey !== state.courseDateFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    return `
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Courses &amp; Syllabus Oversight</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Assign classes &amp; subjects to teachers, review uploaded PDFs/Links, and monitor daily teacher uploads.</p>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <label class="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Activity Date:</label>
+          <input
+            type="date"
+            data-action="course-date-filter"
+            value="${esc(dateFilter === 'All' ? getTodayDateKey() : dateFilter)}"
+            class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+          />
+          <button type="button" data-action="course-date-today" class="h-9 px-3 rounded-xl bg-[#0a2463] text-white text-xs font-semibold cursor-pointer">
+            Today
+          </button>
+          <button type="button" data-action="course-date-all" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer ${
+            state.courseDateFilter === 'All'
+              ? 'bg-amber-400 text-[#071947] border-amber-400'
+              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+          }">
+            Show All Dates
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="card-surface p-4">
+          <span class="text-xs text-slate-500 dark:text-slate-400">Active Teachers (${esc(dateFilter === 'All' ? getTodayDateKey() : dateFilter)})</span>
+          <p class="font-display text-2xl font-bold text-[#0a2463] dark:text-amber-300 mt-1 tabular-nums">${activeTeachersCount} <span class="text-xs font-medium text-slate-400">/ ${teachers.length}</span></p>
+        </div>
+        <div class="card-surface p-4">
+          <span class="text-xs text-slate-500 dark:text-slate-400">Uploaded on Selected Date</span>
+          <p class="font-display text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">${uploadsOnDateCount}</p>
+        </div>
+        <div class="card-surface p-4">
+          <span class="text-xs text-slate-500 dark:text-slate-400">PDFs · Web Links (Date)</span>
+          <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${pdfsOnDateCount} <span class="text-xs font-medium text-slate-400">PDF</span> · ${linksOnDateCount} <span class="text-xs font-medium text-slate-400">Link</span></p>
+        </div>
+        <div class="card-surface p-4">
+          <span class="text-xs text-slate-500 dark:text-slate-400">Total School Uploads</span>
+          <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${(state.courseMaterials || []).length}</p>
+        </div>
+      </div>
+
+      <div class="card-surface p-5 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Daily Teacher Course Activity (${esc(dateFilter === 'All' ? getTodayDateKey() : dateFilter)})</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">See how many courses each teacher uploaded on the selected date and total materials shared</p>
+          </div>
+          ${
+            state.courseTeacherFilter !== 'All'
+              ? `<button type="button" data-course-teacher-pick="All" class="h-8 px-3 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-xs font-semibold cursor-pointer self-start">Clear Teacher Filter (${esc(state.courseTeacherFilter)})</button>`
+              : ''
+          }
+        </div>
+        ${
+          teacherStats.length === 0
+            ? `<p class="text-xs text-slate-500 py-3">No teachers found in school directory yet.</p>`
+            : `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                ${teacherStats
+                  .map(
+                    (ts) => `
+                  <div class="p-3.5 rounded-xl border ${
+                    ts.uploadsOnSelectedDate > 0
+                      ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/70'
+                      : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                  } space-y-2 text-xs">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="w-9 h-9 rounded-full bg-[#0a2463] text-amber-300 font-display font-bold text-xs flex items-center justify-center shrink-0">${esc(ts.teacherInitials)}</span>
+                        <div class="min-w-0">
+                          <p class="font-bold text-slate-900 dark:text-white truncate">${esc(ts.teacherName)}</p>
+                          <p class="text-[11px] font-mono text-slate-500 truncate">${esc(ts.teacherId)} · ${ts.assignedSubjectsCount} subject(s)</p>
+                        </div>
+                      </div>
+                      <span class="px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0 ${
+                        ts.uploadsOnSelectedDate > 0
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                      }">${ts.uploadsOnSelectedDate} today</span>
+                    </div>
+                    <div class="flex flex-wrap gap-1">
+                      ${
+                        ts.assignedClasses.length > 0
+                          ? ts.assignedClasses
+                              .map(
+                                (cls) =>
+                                  `<span class="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-[#0a2463] dark:text-amber-300">${esc(cls)}</span>`
+                              )
+                              .join('')
+                          : `<span class="text-[11px] text-amber-700 dark:text-amber-400">No subjects assigned yet</span>`
+                      }
+                    </div>
+                    <div class="flex items-center justify-between pt-1 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300">
+                      <span>PDFs: <strong>${ts.pdfsOnSelectedDate}</strong> · Links: <strong>${ts.linksOnSelectedDate}</strong> · Total: <strong>${ts.totalUploads}</strong></span>
+                      <button type="button" data-course-teacher-pick="${esc(ts.teacherId)}" class="text-[#0a2463] dark:text-amber-300 font-semibold hover:underline cursor-pointer">
+                        View &rarr;
+                      </button>
+                    </div>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+        }
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <form id="admin-assign-course-form" class="lg:col-span-5 card-surface p-5 space-y-3.5 h-fit">
+          <div>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Assign Course / Subject to Teacher</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Teachers can only upload courses for subjects &amp; classes assigned here. Students only see their own class courses.</p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Class *</label>
+              <select name="className" data-action="course-assign-class" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+                ${GRADE_CATALOG.map(
+                  (g) =>
+                    `<option value="${esc(g.name)}" ${assignClass === g.name ? 'selected' : ''}>${esc(g.name)}</option>`
+                ).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Subject Name *</label>
+              <input name="subjectName" required placeholder="e.g. English, Math, Science" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Assign Teacher *</label>
+            <select name="teacherId" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+              ${
+                teachers.length === 0
+                  ? `<option value="">No teachers created yet</option>`
+                  : teachers.map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.id)})</option>`).join('')
+              }
+            </select>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <input name="schedule" placeholder="Course Syllabus" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+            <input name="room" placeholder="Assigned Class" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+          </div>
+          <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-slate-800 dark:text-slate-200">Student Access Scope (${esc(assignClass)})</span>
+              <span class="text-[10px] text-slate-500">Leave unchecked = All ${classStudents.length} students</span>
+            </div>
+            ${
+              classStudents.length === 0
+                ? `<p class="text-[11px] text-slate-500">No students enrolled in ${esc(assignClass)} yet (entire class will receive it automatically once added).</p>`
+                : `<div class="max-h-36 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1">
+                    ${classStudents
+                      .map(
+                        (st) => `
+                      <label class="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] cursor-pointer">
+                        <input type="checkbox" name="targetStudentIds" value="${esc(st.id)}" class="rounded border-slate-300 text-[#0a2463]" />
+                        <span class="truncate text-slate-800 dark:text-slate-200">${esc(st.name)} <span class="font-mono text-slate-400">(${esc(st.id)})</span></span>
+                      </label>`
+                      )
+                      .join('')}
+                  </div>`
+            }
+          </div>
+          <button type="submit" ${teachers.length === 0 ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer">
+            ${busyBtnContent(state, 'assign-course', 'Assign Course to Teacher')}
+          </button>
+        </form>
+
+        <div class="lg:col-span-7 space-y-4">
+          <div class="card-surface p-5 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Assigned Class Subjects (${assignedCourses.length})</h3>
+              <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+                <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All Classes</option>
+                ${GRADE_CATALOG.map(
+                  (g) =>
+                    `<option value="${esc(g.name)}" ${state.courseClassFilter === g.name ? 'selected' : ''}>${esc(g.name)}</option>`
+                ).join('')}
+              </select>
+            </div>
+            ${
+              assignedCourses.length === 0
+                ? `<p class="text-xs text-slate-500 py-3">No subjects assigned for this filter yet.</p>`
+                : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
+                    ${assignedCourses
+                      .map((sc) => {
+                        const targetedCount = sc.targetStudentIds?.length || 0;
+                        const materialCount = (state.courseMaterials || []).filter(
+                          (m) => m.subjectClassId === sc.id
+                        ).length;
+                        return `
+                      <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="min-w-0">
+                            <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(sc.className)}</span>
+                            <h4 class="font-display font-bold text-sm text-slate-900 dark:text-white truncate mt-1">${esc(sc.subjectName)}</h4>
+                          </div>
+                          <button type="button" data-delete-subject="${esc(sc.id)}" title="Remove Assignment" class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0 cursor-pointer">
+                            ${icon('trash', 'w-3.5 h-3.5')}
+                          </button>
+                        </div>
+                        <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate">Teacher: <strong>${esc(sc.teacherName)}</strong> (${esc(sc.teacherId)})</p>
+                        <div class="flex items-center justify-between text-[10px] font-semibold text-slate-500">
+                          <span>${targetedCount > 0 ? `${targetedCount} Assigned Student(s)` : `All ${sc.enrolledCount} Class Students`}</span>
+                          <span class="text-emerald-700 dark:text-emerald-400">${materialCount} file(s)</span>
+                        </div>
+                      </div>`;
+                      })
+                      .join('')}
+                  </div>`
+            }
+          </div>
+
+          <div class="card-surface p-5 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Uploaded Course Materials (${filteredMaterials.length})</h3>
+                <p class="text-[11px] text-slate-500">Preview PDFs, check links, or moderate teacher uploads</p>
+              </div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <select data-action="course-teacher-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+                  <option value="All" ${state.courseTeacherFilter === 'All' ? 'selected' : ''}>All Teachers</option>
+                  ${teachers
+                    .map(
+                      (t) =>
+                        `<option value="${esc(t.id)}" ${state.courseTeacherFilter.toLowerCase() === t.id.toLowerCase() ? 'selected' : ''}>${esc(t.name)}</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
+            </div>
+            ${
+              filteredMaterials.length === 0
+                ? `<p class="text-xs text-slate-500 py-4 text-center">No course materials uploaded for the active filters.</p>`
+                : `<div class="space-y-2.5">
+                    ${filteredMaterials
+                      .map((m) => {
+                        const safeUrl = safeCourseExternalUrl(m.externalUrl);
+                        return `
+                      <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                          <div class="min-w-0 space-y-1">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)}</span>
+                              <span class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-bold">${esc(m.subjectName)}</span>
+                              <span class="px-2 py-0.5 rounded text-[10px] font-bold ${
+                                m.materialType === 'link'
+                                  ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                                  : m.pdfAccessMode === 'open_only'
+                                  ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                              }">
+                                ${m.materialType === 'link' ? 'Web Link' : m.pdfAccessMode === 'open_only' ? 'PDF · Open Only' : 'PDF · View & Download'}
+                              </span>
+                              <span class="text-[11px] font-mono text-slate-500">${esc(m.uploadDateKey)}</span>
+                            </div>
+                            <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
+                            ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
+                            ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
+                            <p class="text-[11px] text-slate-500">Uploaded by <strong>${esc(m.teacherName)}</strong> (${esc(m.teacherId)})${m.createdAt ? ` · ${esc(m.createdAt)}` : ''}${m.pdfFileName ? ` · ${esc(m.pdfFileName)} (${formatCourseBytes(m.pdfSizeBytes)})` : ''}</p>
+                          </div>
+                          <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                            ${
+                              m.materialType === 'link' && safeUrl
+                                ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                                    ${icon('link', 'w-3.5 h-3.5')}
+                                    <span>Open Link</span>
+                                  </a>`
+                                : m.hasPdf
+                                ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                                    ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
+                                    <span>View PDF</span>
+                                  </button>
+                                  <button type="button" data-download-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                                    ${icon('download', 'w-3.5 h-3.5')}
+                                    <span>Save</span>
+                                  </button>`
+                                : ''
+                            }
+                            <button type="button" data-delete-course="${esc(m.id)}" title="Delete Material" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
+                              ${icon('trash', 'w-3.5 h-3.5')}
+                            </button>
+                          </div>
+                        </div>
+                      </div>`;
+                      })
+                      .join('')}
+                  </div>`
             }
           </div>
         </div>
@@ -4556,6 +4982,260 @@ function renderTeacherContent(state: PortalState): string {
     `;
   }
 
+  if (state.teacherTab === 'courses') {
+    const mySubjects = state.subjectClasses || [];
+    const selectedSubjectId =
+      mySubjects.find((s) => s.id === state.courseSelectedSubjectId)?.id || mySubjects[0]?.id || '';
+    const myMaterials = (state.courseMaterials || []).filter(
+      (m) => state.courseClassFilter === 'All' || m.subjectClassId === state.courseClassFilter || m.className === state.courseClassFilter
+    );
+    const todayKey = getTodayDateKey();
+    const todayUploads = (state.courseMaterials || []).filter((m) => m.uploadDateKey === todayKey).length;
+
+    return `
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Courses &amp; Syllabus Uploads</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Manage and upload PDFs or web links for the subjects &amp; classes assigned to you by Admin.</p>
+        </div>
+        <div class="flex items-center gap-2 text-xs">
+          <span class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200">
+            Assigned Subjects: <strong>${mySubjects.length}</strong>
+          </span>
+          <span class="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 font-semibold text-emerald-800 dark:text-emerald-300">
+            Uploaded Today: <strong>${todayUploads}</strong>
+          </span>
+        </div>
+      </div>
+
+      ${
+        mySubjects.length === 0
+          ? `<div class="card-surface p-6 text-center space-y-2 border-amber-300 dark:border-amber-800">
+              <div class="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center mx-auto">
+                ${icon('subjects', 'w-5 h-5')}
+              </div>
+              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Course Subjects Assigned Yet</h3>
+              <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">Ask your School Admin / Principal to assign a Class &amp; Subject (e.g. Nursery English, Class 2 Science) under <strong>Courses &amp; Syllabus</strong>. Once assigned, it appears here automatically.</p>
+            </div>`
+          : `<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <form id="teacher-upload-course-form" class="lg:col-span-5 card-surface p-5 space-y-3.5 h-fit">
+                <div>
+                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Upload Course Material</h3>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Delivered immediately to students in the matching class (and Admin overview).</p>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Assigned Class &amp; Subject *</label>
+                  <select name="subjectClassId" data-action="course-select-subject" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+                    ${mySubjects
+                      .map((sc) => {
+                        const targetLabel =
+                          sc.targetStudentIds && sc.targetStudentIds.length > 0
+                            ? `${sc.targetStudentIds.length} Assigned Student(s)`
+                            : `All ${sc.className} Students`;
+                        return `<option value="${esc(sc.id)}" ${sc.id === selectedSubjectId ? 'selected' : ''}>${esc(sc.className)} — ${esc(sc.subjectName)} (${esc(targetLabel)})</option>`;
+                      })
+                      .join('')}
+                  </select>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Course / Lesson Title *</label>
+                  <input name="title" required placeholder="e.g. Unit 2: Phonics &amp; Reading Worksheet" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+                </div>
+
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Chapter / Topic</label>
+                    <input name="chapterOrTopic" placeholder="Chapter 1" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Upload Date</label>
+                    <input name="uploadDateKey" type="date" value="${esc(todayKey)}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+                  </div>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Instructions / Description</label>
+                  <textarea name="description" rows="2" placeholder="Optional study instructions for students..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"></textarea>
+                </div>
+
+                <div class="space-y-2">
+                  <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300">Material Type *</label>
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" data-course-draft-type="pdf" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      state.courseDraftType === 'pdf'
+                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }">
+                      ${icon('file-text', 'w-3.5 h-3.5')}
+                      <span>Upload PDF</span>
+                    </button>
+                    <button type="button" data-course-draft-type="link" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      state.courseDraftType === 'link'
+                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }">
+                      ${icon('link', 'w-3.5 h-3.5')}
+                      <span>Share Web Link</span>
+                    </button>
+                  </div>
+                </div>
+
+                ${
+                  state.courseDraftType === 'link'
+                    ? `<div>
+                        <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">External Course URL (Redirects on Click) *</label>
+                        <input name="externalUrl" type="url" required placeholder="https://example.com/lesson-notes" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+                        <p class="text-[11px] text-slate-500 mt-1">Valid http:// or https:// links open in a new tab when students click.</p>
+                      </div>`
+                    : `<div class="space-y-3">
+                        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
+                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Select PDF File (Max 4.5 MB) *</label>
+                          <input id="teacher-course-pdf-input" type="file" accept="application/pdf,.pdf" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+                          ${
+                            state.courseDraftPdfDataUrl
+                              ? `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
+                                  <span class="font-semibold text-emerald-800 dark:text-emerald-300 truncate">${esc(state.courseDraftPdfName)} (${formatCourseBytes(state.courseDraftPdfSize)})</span>
+                                  <button type="button" data-action="clear-course-pdf" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
+                                </div>`
+                              : ''
+                          }
+                        </div>
+
+                        <div class="space-y-1.5">
+                          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300">Student PDF Access Rule</label>
+                          <div class="grid grid-cols-2 gap-2">
+                            <button type="button" data-course-access-mode="open_and_download" class="p-2.5 rounded-xl border text-left text-[11px] cursor-pointer ${
+                              state.courseDraftPdfAccessMode === 'open_and_download'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-900 dark:text-emerald-200 font-bold'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            }">
+                              <span class="block">Open &amp; Download</span>
+                              <span class="text-[10px] font-normal opacity-80">Students can view &amp; save PDF</span>
+                            </button>
+                            <button type="button" data-course-access-mode="open_only" class="p-2.5 rounded-xl border text-left text-[11px] cursor-pointer ${
+                              state.courseDraftPdfAccessMode === 'open_only'
+                                ? 'bg-purple-50 dark:bg-purple-950/40 border-purple-500 text-purple-900 dark:text-purple-200 font-bold'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            }">
+                              <span class="block">Open Only (View Only)</span>
+                              <span class="text-[10px] font-normal opacity-80">No student download button</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>`
+                }
+
+                <button type="submit" ${state.busyAction === 'upload-course' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
+                  ${busyBtnContent(state, 'upload-course', 'Upload &amp; Publish to Students')}
+                </button>
+              </form>
+
+              <div class="lg:col-span-7 space-y-4">
+                <div class="card-surface p-5 space-y-3">
+                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">My Assigned Classes &amp; Subjects</h3>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    ${mySubjects
+                      .map((sc) => {
+                        const count = (state.courseMaterials || []).filter((m) => m.subjectClassId === sc.id).length;
+                        const activePick = selectedSubjectId === sc.id;
+                        return `
+                      <button type="button" data-pick-teacher-subject="${esc(sc.id)}" class="p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        activePick
+                          ? 'bg-blue-50/70 dark:bg-blue-950/30 border-[#0a2463] dark:border-amber-400'
+                          : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                      }">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(sc.className)}</span>
+                          <span class="text-[11px] font-mono text-slate-500">${count} uploaded</span>
+                        </div>
+                        <p class="font-display text-sm font-bold text-slate-900 dark:text-white mt-1.5">${esc(sc.subjectName)}</p>
+                        <p class="text-[11px] text-slate-500 mt-0.5">${sc.targetStudentIds?.length ? `${sc.targetStudentIds.length} Assigned Student(s)` : `${sc.enrolledCount} Class Students`}</p>
+                      </button>`;
+                      })
+                      .join('')}
+                  </div>
+                </div>
+
+                <div class="card-surface p-5 space-y-3">
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">My Uploaded Course Materials (${myMaterials.length})</h3>
+                    <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+                      <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All My Subjects</option>
+                      ${mySubjects
+                        .map(
+                          (sc) =>
+                            `<option value="${esc(sc.id)}" ${state.courseClassFilter === sc.id ? 'selected' : ''}>${esc(sc.className)} · ${esc(sc.subjectName)}</option>`
+                        )
+                        .join('')}
+                    </select>
+                  </div>
+                  ${
+                    myMaterials.length === 0
+                      ? `<p class="text-xs text-slate-500 py-4 text-center">No course materials uploaded yet. Use the form to share your first PDF or Link.</p>`
+                      : `<div class="space-y-2.5">
+                          ${myMaterials
+                            .map((m) => {
+                              const safeUrl = safeCourseExternalUrl(m.externalUrl);
+                              return `
+                            <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                              <div class="flex flex-wrap items-start justify-between gap-2">
+                                <div class="min-w-0 space-y-1">
+                                  <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)}</span>
+                                    <span class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-bold">${esc(m.subjectName)}</span>
+                                    <span class="px-2 py-0.5 rounded text-[10px] font-bold ${
+                                      m.materialType === 'link'
+                                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                                        : m.pdfAccessMode === 'open_only'
+                                        ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                    }">
+                                      ${m.materialType === 'link' ? 'Web Link' : m.pdfAccessMode === 'open_only' ? 'PDF · Open Only' : 'PDF · View & Download'}
+                                    </span>
+                                    <span class="text-[11px] font-mono text-slate-500">${esc(m.uploadDateKey)}</span>
+                                  </div>
+                                  <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
+                                  ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
+                                  ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
+                                  ${m.pdfFileName ? `<p class="text-[11px] text-slate-500">${esc(m.pdfFileName)} (${formatCourseBytes(m.pdfSizeBytes)})</p>` : ''}
+                                </div>
+                                <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                                  ${
+                                    m.materialType === 'link' && safeUrl
+                                      ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                                          ${icon('link', 'w-3.5 h-3.5')}
+                                          <span>Open Link</span>
+                                        </a>`
+                                      : m.hasPdf
+                                      ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                                          ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
+                                          <span>View PDF</span>
+                                        </button>
+                                        <button type="button" data-download-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                                          ${icon('download', 'w-3.5 h-3.5')}
+                                          <span>Save</span>
+                                        </button>`
+                                      : ''
+                                  }
+                                  <button type="button" data-delete-course="${esc(m.id)}" title="Delete Material" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
+                                    ${icon('trash', 'w-3.5 h-3.5')}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>`;
+                            })
+                            .join('')}
+                        </div>`
+                  }
+                </div>
+              </div>
+            </div>`
+      }
+    `;
+  }
+
   if (state.teacherTab === 'leaves') {
     return `
       <div>
@@ -4841,6 +5521,117 @@ function renderStudentContent(state: PortalState): string {
           </div>
         </div>
       </div>
+    `;
+  }
+
+  if (state.studentTab === 'courses') {
+    const myClass = state.currentUser.className || 'My Class';
+    const mySubjects = state.subjectClasses || [];
+    const myMaterials = (state.courseMaterials || []).filter(
+      (m) => state.courseClassFilter === 'All' || m.subjectClassId === state.courseClassFilter || m.subjectName === state.courseClassFilter
+    );
+
+    return `
+      <div class="card-surface p-5 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white border border-amber-400/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <span class="px-2.5 py-0.5 rounded-md bg-amber-400 text-[#071947] text-[10px] font-extrabold uppercase tracking-wider inline-block">${esc(myClass)} Courses</span>
+          <h2 class="font-display text-xl sm:text-2xl font-bold text-white mt-1.5">My Class Courses &amp; Study Material</h2>
+          <p class="text-xs text-slate-200 mt-0.5">Showing only subjects and PDFs/Links uploaded for ${esc(myClass)}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''}.</p>
+        </div>
+        <div class="text-left sm:text-right shrink-0">
+          <span class="text-xs text-slate-300 block">Available Lessons</span>
+          <span class="font-display text-2xl font-extrabold text-amber-300 tabular-nums">${(state.courseMaterials || []).length}</span>
+        </div>
+      </div>
+
+      ${
+        mySubjects.length > 0
+          ? `<div class="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <button type="button" data-course-subject-chip="All" class="h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
+                state.courseClassFilter === 'All'
+                  ? 'bg-[#0a2463] text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+              }">All Subjects (${(state.courseMaterials || []).length})</button>
+              ${mySubjects
+                .map((sc) => {
+                  const cnt = (state.courseMaterials || []).filter((m) => m.subjectClassId === sc.id).length;
+                  return `
+                <button type="button" data-course-subject-chip="${esc(sc.id)}" class="h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
+                  state.courseClassFilter === sc.id
+                    ? 'bg-[#0a2463] text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                }">${esc(sc.subjectName)} (${cnt})</button>`;
+                })
+                .join('')}
+            </div>`
+          : ''
+      }
+
+      ${
+        myMaterials.length === 0
+          ? `<div class="card-surface p-8 text-center space-y-2">
+              <div class="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#0a2463] dark:text-amber-300 flex items-center justify-center mx-auto">
+                ${icon('subjects', 'w-5 h-5')}
+              </div>
+              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Course Material Yet for ${esc(myClass)}</h3>
+              <p class="text-xs text-slate-500 dark:text-slate-400">When your teachers upload PDFs or study links for ${esc(myClass)}, they will appear right here automatically.</p>
+            </div>`
+          : `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${myMaterials
+                .map((m) => {
+                  const safeUrl = safeCourseExternalUrl(m.externalUrl);
+                  return `
+                <div class="card-surface p-5 flex flex-col justify-between gap-4">
+                  <div class="space-y-2 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.subjectName)}</span>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold ${
+                          m.materialType === 'link'
+                            ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                            : m.pdfAccessMode === 'open_only'
+                            ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                        }">
+                          ${m.materialType === 'link' ? 'Web Link' : m.pdfAccessMode === 'open_only' ? 'PDF · Open Only' : 'PDF · View & Download'}
+                        </span>
+                      </div>
+                      <span class="font-mono text-[11px] text-slate-500">${esc(m.uploadDateKey)}</span>
+                    </div>
+                    <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.title)}</h3>
+                    ${m.chapterOrTopic ? `<p class="text-xs font-semibold text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
+                    ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
+                    <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.pdfFileName ? ` · ${esc(m.pdfFileName)}${m.pdfSizeBytes ? ` (${formatCourseBytes(m.pdfSizeBytes)})` : ''}` : ''}</p>
+                  </div>
+
+                  <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                    ${
+                      m.materialType === 'link' && safeUrl
+                        ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 h-10 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2">
+                            ${icon('link', 'w-4 h-4')}
+                            <span>Open Course Link</span>
+                          </a>`
+                        : m.hasPdf
+                        ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
+                            ${icon('eye', 'w-4 h-4 text-amber-300')}
+                            <span>View PDF</span>
+                          </button>
+                          ${
+                            m.pdfAccessMode === 'open_and_download'
+                              ? `<button type="button" data-download-course-pdf="${esc(m.id)}" class="h-10 px-4 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                                  ${icon('download', 'w-4 h-4')}
+                                  <span>Download</span>
+                                </button>`
+                              : `<span class="px-2.5 py-2 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-[10px] font-semibold text-purple-800 dark:text-purple-300">Open Only</span>`
+                          }`
+                        : `<span class="text-xs text-slate-400">Resource unavailable</span>`
+                    }
+                  </div>
+                </div>`;
+                })
+                .join('')}
+            </div>`
+      }
     `;
   }
 
@@ -5810,3 +6601,60 @@ function renderDeleteSchoolModal(state: PortalState): string {
     </div>
   `;
 }
+
+function renderCoursePdfViewerModal(state: PortalState): string {
+  const viewing = state.courseViewingMaterial;
+  if (!viewing) return '';
+  const { item, blobUrl } = viewing;
+  const isStudentOpenOnly =
+    state.currentUser.role === 'student' && item.pdfAccessMode === 'open_only';
+  const canDownload = !isStudentOpenOnly;
+  const viewerSrc = isStudentOpenOnly ? `${blobUrl}#toolbar=0&navpanes=0` : blobUrl;
+
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-5 no-print">
+      <div class="w-full max-w-5xl h-[90vh] card-surface flex flex-col overflow-hidden animate-enter">
+        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(item.className)} · ${esc(item.subjectName)}</span>
+              <span class="px-2 py-0.5 rounded text-[10px] font-bold ${
+                isStudentOpenOnly
+                  ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+              }">
+                ${isStudentOpenOnly ? 'Open Only (View Only)' : 'View & Download Enabled'}
+              </span>
+            </div>
+            <h3 class="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate mt-1">${esc(item.title)}</h3>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <a href="${esc(blobUrl)}" target="_blank" rel="noopener noreferrer" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
+              ${icon('eye', 'w-3.5 h-3.5')}
+              <span class="hidden sm:inline">Mobile Fullscreen</span>
+              <span class="sm:hidden">Fullscreen</span>
+            </a>
+            ${
+              canDownload
+                ? `<button type="button" data-download-course-pdf="${esc(item.id)}" class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                    ${icon('download', 'w-3.5 h-3.5')}
+                    <span>Download PDF</span>
+                  </button>`
+                : ''
+            }
+            <button type="button" data-action="close-course-pdf-modal" class="h-9 w-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer">
+              ${icon('close', 'w-4 h-4')}
+            </button>
+          </div>
+        </div>
+        <div class="flex-1 bg-slate-100 dark:bg-slate-950 p-2 sm:p-3 overflow-hidden flex flex-col">
+          <iframe src="${esc(viewerSrc)}" title="${esc(item.title)}" class="w-full flex-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white"></iframe>
+          <p class="text-[11px] text-center text-slate-500 dark:text-slate-400 pt-2 sm:hidden">
+            If the PDF preview is blank on mobile, tap <strong>Fullscreen</strong> above to open it cleanly.
+          </p>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
