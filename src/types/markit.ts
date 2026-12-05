@@ -164,6 +164,7 @@ export interface SchoolTenant {
   principalName: string;
   adminId: string;
   adminEmail?: string;
+  adminPhone?: string;
   adminEmailVerified?: boolean;
   mustChangePassword?: boolean;
   logoUrl?: string;

@@ -92,6 +92,7 @@ data class MarkItUiState(
     val latestIssuedCredential: IssuedCredential? = null,
     val lockedModuleModal: LockedModuleItem? = null,
     val forgotStatusMessage: String? = null,
+    val superAdminOverview: SuperAdminOverview? = null,
     val toastMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -236,7 +237,8 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 studentRecentDays = s.studentRecentDays,
                 studentSubjects = s.studentSubjects,
                 studentYearSummary = s.studentYearSummary,
-                studentLeaveQuota = s.studentLeaveQuota
+                studentLeaveQuota = s.studentLeaveQuota,
+                superAdminOverview = s.superAdminOverview
             )
         )
     }
@@ -617,7 +619,8 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 studentRecentDays = p.studentRecentDays,
                 studentSubjects = p.studentSubjects,
                 studentYearSummary = p.studentYearSummary,
-                studentLeaveQuota = p.studentLeaveQuota
+                studentLeaveQuota = p.studentLeaveQuota,
+                superAdminOverview = p.superAdminOverview ?: it.superAdminOverview
             )
         }
     }
@@ -1223,6 +1226,107 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                     toastMessage = if (res.isSuccess) "Password updated. Old password removed."
                     else res.exceptionOrNull()?.message ?: "Failed to update password"
                 )
+            }
+        }
+    }
+
+    // SuperAdmin Actions
+    fun refreshSuperAdminOverview() {
+        viewModelScope.launch {
+            val res = apiClient.fetchSuperAdminOverview()
+            if (res.isSuccess) {
+                _ui.update { it.copy(superAdminOverview = res.getOrThrow()) }
+                persistCurrentWorkspaceSnapshot()
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not refresh schools") }
+            }
+        }
+    }
+
+    fun createSchool(
+        name: String,
+        adminIdOrEmail: String,
+        principalName: String,
+        adminPhone: String?,
+        adminPassword: String?,
+        planType: String,
+        customDays: Int? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.createSchool(
+                name = name,
+                adminIdOrEmail = adminIdOrEmail,
+                principalName = principalName,
+                adminPhone = adminPhone,
+                adminPassword = adminPassword,
+                planType = planType,
+                customDays = customDays
+            )
+            if (res.isSuccess) {
+                _ui.update {
+                    it.copy(
+                        superAdminOverview = res.getOrThrow(),
+                        toastMessage = "School campus \"$name\" created successfully!"
+                    )
+                }
+                persistCurrentWorkspaceSnapshot()
+                onSuccess()
+            } else {
+                _ui.update {
+                    it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not create school")
+                }
+            }
+        }
+    }
+
+    fun toggleSchoolLock(schoolId: String, locked: Boolean, lockReason: String? = null) {
+        viewModelScope.launch {
+            val res = apiClient.toggleSchoolLock(schoolId, locked, lockReason)
+            if (res.isSuccess) {
+                _ui.update {
+                    it.copy(
+                        superAdminOverview = res.getOrThrow(),
+                        toastMessage = if (locked) "School portal locked" else "School portal unlocked"
+                    )
+                }
+                persistCurrentWorkspaceSnapshot()
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Lock toggle failed") }
+            }
+        }
+    }
+
+    fun extendSchoolDays(schoolId: String, extendDays: Int) {
+        viewModelScope.launch {
+            val res = apiClient.extendSchoolDays(schoolId, extendDays)
+            if (res.isSuccess) {
+                _ui.update {
+                    it.copy(
+                        superAdminOverview = res.getOrThrow(),
+                        toastMessage = "Extended school plan by +$extendDays days"
+                    )
+                }
+                persistCurrentWorkspaceSnapshot()
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Extend plan failed") }
+            }
+        }
+    }
+
+    fun deleteSchool(schoolId: String) {
+        viewModelScope.launch {
+            val res = apiClient.deleteSchool(schoolId)
+            if (res.isSuccess) {
+                _ui.update {
+                    it.copy(
+                        superAdminOverview = res.getOrThrow(),
+                        toastMessage = "School campus deleted completely"
+                    )
+                }
+                persistCurrentWorkspaceSnapshot()
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Delete school failed") }
             }
         }
     }

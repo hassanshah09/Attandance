@@ -51,6 +51,7 @@ import com.markit.campus.ui.components.rememberDecodedDataImage
 import com.markit.campus.ui.screens.AdminPortalScreen
 import com.markit.campus.ui.screens.LoginScreen
 import com.markit.campus.ui.screens.StudentPortalScreen
+import com.markit.campus.ui.screens.SuperAdminPortalScreen
 import com.markit.campus.ui.screens.TeacherPortalScreen
 import com.markit.campus.ui.theme.*
 import com.markit.campus.viewmodel.MarkItViewModel
@@ -76,6 +77,7 @@ class MainActivity : ComponentActivity() {
             val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
             val scope = rememberCoroutineScope()
 
+            var superAdminTab by remember { mutableIntStateOf(0) }
             var adminTab by remember { mutableIntStateOf(0) }
             var teacherTab by remember { mutableIntStateOf(0) }
             var studentTab by remember { mutableIntStateOf(0) }
@@ -129,6 +131,11 @@ class MainActivity : ComponentActivity() {
                         }
                     } else {
                         val navItems = when (ui.currentUser.role) {
+                            UserRole.superadmin -> listOf(
+                                SidebarNavItem(0, "Schools Overview", Icons.Rounded.Domain),
+                                SidebarNavItem(1, "Add School", Icons.Rounded.AddBusiness)
+                            )
+
                             UserRole.admin -> listOf(
                                 SidebarNavItem(0, "Dashboard", Icons.Rounded.Dashboard),
                                 SidebarNavItem(1, "Today's Attendance", Icons.Rounded.FactCheck),
@@ -159,6 +166,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val activeTab = when (ui.currentUser.role) {
+                            UserRole.superadmin -> superAdminTab
                             UserRole.admin -> adminTab
                             UserRole.teacher -> teacherTab
                             UserRole.student -> studentTab
@@ -166,6 +174,7 @@ class MainActivity : ComponentActivity() {
 
                         val onSelectTab: (Int) -> Unit = { idx ->
                             when (ui.currentUser.role) {
+                                UserRole.superadmin -> superAdminTab = idx
                                 UserRole.admin -> adminTab = idx
                                 UserRole.teacher -> teacherTab = idx
                                 UserRole.student -> studentTab = idx
@@ -247,6 +256,7 @@ class MainActivity : ComponentActivity() {
                                         topBar = {
                                             MarkItTopBar(
                                                 title = when (ui.currentUser.role) {
+                                                    UserRole.superadmin -> "Super Admin"
                                                     UserRole.admin -> "Admin Portal"
                                                     UserRole.teacher -> "Teacher Portal"
                                                     UserRole.student -> "Student Portal"
@@ -270,6 +280,14 @@ class MainActivity : ComponentActivity() {
                                                 .padding(padding)
                                         ) {
                                             when (ui.currentUser.role) {
+                                                UserRole.superadmin -> SuperAdminPortalScreen(
+                                                    ui = ui,
+                                                    vm = vm,
+                                                    selectedTab = superAdminTab,
+                                                    onTabChange = { superAdminTab = it },
+                                                    showBottomBar = !isTablet
+                                                )
+
                                                 UserRole.admin -> AdminPortalScreen(
                                                     ui = ui,
                                                     vm = vm,
@@ -733,6 +751,7 @@ private fun MarkItDarkBlueYellowSidebar(
                         )
                         Text(
                             text = when (role) {
+                                UserRole.superadmin -> "Super Admin"
                                 UserRole.admin -> "Admin Portal"
                                 UserRole.teacher -> "Teacher Portal"
                                 UserRole.student -> "Student Portal"

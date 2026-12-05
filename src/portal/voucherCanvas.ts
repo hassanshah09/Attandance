@@ -32,19 +32,19 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-export async function downloadVoucherAsPng(
+export async function renderVoucherCanvas(
   challan: FeeChallan,
   schoolName: string,
   schoolLogoUrl: string,
   bankAccounts: SchoolBankAccount[]
-) {
+): Promise<HTMLCanvasElement | null> {
   const width = 1200;
   const height = 1680;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return null;
 
   // Background
   ctx.fillStyle = '#ffffff';
@@ -444,7 +444,93 @@ export async function downloadVoucherAsPng(
   ctx.fillStyle = '#091d4a';
   ctx.fillRect(20, height - 35, width - 40, 15);
 
-  // Trigger PNG download
+  return canvas;
+}
+
+export function canvasToPdfBlob(canvas: HTMLCanvasElement): Blob {
+  const jpegUrl = canvas.toDataURL('image/jpeg', 0.95);
+  const base64Data = jpegUrl.replace(/^data:image\/jpeg;base64,/, '');
+  const binaryString = atob(base64Data);
+  const jpegBytes = new Uint8Array(binaryString.length);
+  for (let i = 0; i < binaryString.length; i++) {
+    jpegBytes[i] = binaryString.charCodeAt(i);
+  }
+
+  // A4 dimensions: 595.28 x 841.89 points
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+
+  const contentStream = `q\n${pageWidth.toFixed(2)} 0 0 ${pageHeight.toFixed(2)} 0 0 cm\n/Im1 Do\nQ\n`;
+  const contentBytes = new TextEncoder().encode(contentStream);
+
+  const parts: Uint8Array[] = [];
+  let currentOffset = 0;
+  const offsets: number[] = [0];
+
+  function addString(str: string) {
+    const b = new TextEncoder().encode(str);
+    parts.push(b);
+    currentOffset += b.length;
+  }
+
+  function addBytes(b: Uint8Array) {
+    parts.push(b);
+    currentOffset += b.length;
+  }
+
+  // Header
+  addString('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+
+  // Obj 1: Catalog
+  offsets.push(currentOffset);
+  addString('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+  // Obj 2: Pages
+  offsets.push(currentOffset);
+  addString('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+
+  // Obj 3: Page
+  offsets.push(currentOffset);
+  addString(
+    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth.toFixed(2)} ${pageHeight.toFixed(2)}] /Resources << /XObject << /Im1 4 0 R >> /ProcSet [/PDF /ImageC] >> /Contents 5 0 R >>\nendobj\n`
+  );
+
+  // Obj 4: Image XObject
+  offsets.push(currentOffset);
+  addString(
+    `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
+  );
+  addBytes(jpegBytes);
+  addString('\nendstream\nendobj\n');
+
+  // Obj 5: Contents
+  offsets.push(currentOffset);
+  addString(`5 0 obj\n<< /Length ${contentBytes.length} >>\nstream\n`);
+  addBytes(contentBytes);
+  addString('endstream\nendobj\n');
+
+  // Xref
+  const xrefOffset = currentOffset;
+  addString(`xref\n0 6\n0000000000 65535 f \n`);
+  for (let i = 1; i <= 5; i++) {
+    const offStr = String(offsets[i]).padStart(10, '0');
+    addString(`${offStr} 00000 n \n`);
+  }
+
+  // Trailer
+  addString(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+
+  return new Blob(parts as unknown as BlobPart[], { type: 'application/pdf' });
+}
+
+export async function downloadVoucherAsPng(
+  challan: FeeChallan,
+  schoolName: string,
+  schoolLogoUrl: string,
+  bankAccounts: SchoolBankAccount[]
+) {
+  const canvas = await renderVoucherCanvas(challan, schoolName, schoolLogoUrl, bankAccounts);
+  if (!canvas) return;
   const dataUrl = canvas.toDataURL('image/png');
   const safeNo = challan.challanNo.replace(/[^A-Za-z0-9_-]/g, '_');
   const link = document.createElement('a');
@@ -453,4 +539,26 @@ export async function downloadVoucherAsPng(
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+export async function downloadVoucherAsPdf(
+  challan: FeeChallan,
+  schoolName: string,
+  schoolLogoUrl: string,
+  bankAccounts: SchoolBankAccount[]
+) {
+  const canvas = await renderVoucherCanvas(challan, schoolName, schoolLogoUrl, bankAccounts);
+  if (!canvas) return;
+  const pdfBlob = canvasToPdfBlob(canvas);
+  const blobUrl = URL.createObjectURL(pdfBlob);
+  const safeNo = challan.challanNo.replace(/[^A-Za-z0-9_-]/g, '_');
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = `Fee_Voucher_${safeNo}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    document.body.removeChild(link);
+    URL.revokeObjectURL(blobUrl);
+  }, 1000);
 }

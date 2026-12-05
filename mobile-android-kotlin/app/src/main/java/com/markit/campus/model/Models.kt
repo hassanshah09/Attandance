@@ -6,7 +6,8 @@ import java.time.format.DateTimeFormatter
 enum class UserRole {
     student,
     teacher,
-    admin
+    admin,
+    superadmin
 }
 
 enum class AttendanceStatus {
@@ -177,7 +178,12 @@ data class SchoolAnnouncement(
 fun formatSchoolUserId(schoolNameOrPrefix: String, role: UserRole, numberValue: Int): String {
     val letters = schoolNameOrPrefix.filter { it.isLetter() }
     val initial = letters.firstOrNull()?.uppercaseChar() ?: 'M'
-    val roleTag = if (role == UserRole.teacher) 'T' else 'S'
+    val roleTag = when (role) {
+        UserRole.teacher -> 'T'
+        UserRole.admin -> 'A'
+        UserRole.superadmin -> 'H'
+        else -> 'S'
+    }
     val num = numberValue.coerceAtLeast(1)
     val padded = if (num < 1000) num.toString().padStart(3, '0') else num.toString()
     return "$initial$roleTag$padded"
@@ -439,6 +445,40 @@ data class PushAlertPayload(
     val targetUserIds: List<String>? = null
 )
 
+data class SuperAdminTotals(
+    val totalSchools: Int = 0,
+    val activeSchools: Int = 0,
+    val lockedSchools: Int = 0,
+    val expiredSchools: Int = 0,
+    val totalTeachers: Int = 0,
+    val totalStudents: Int = 0
+)
+
+data class SchoolTenantRecord(
+    val id: String = "",
+    val code: String = "",
+    val name: String = "",
+    val principalName: String = "",
+    val adminId: String = "",
+    val adminEmail: String? = null,
+    val adminPhone: String? = null,
+    val planType: String = "yearly",
+    val startsAt: String = "",
+    val expiresAt: String? = null,
+    val isLocked: Boolean = false,
+    val lockReason: String? = null,
+    val maxStudents: Int = 0,
+    val maxTeachers: Int = 0,
+    val teacherCount: Int = 0,
+    val studentCount: Int = 0,
+    val activeSessions: Int = 0
+)
+
+data class SuperAdminOverview(
+    val totals: SuperAdminTotals = SuperAdminTotals(),
+    val schools: List<SchoolTenantRecord> = emptyList()
+)
+
 data class WorkspacePayload(
     val user: UserProfile = UserProfile(),
     val selectedDate: String = todayDateKey(),
@@ -461,7 +501,8 @@ data class WorkspacePayload(
     val studentSubjects: List<StudentSubjectStat> = emptyList(),
     val studentYearSummary: StudentYearSummary? = null,
     val studentLeaveQuota: UserLeaveQuota? = null,
-    val broadcastSentAt: String? = null
+    val broadcastSentAt: String? = null,
+    val superAdminOverview: SuperAdminOverview? = null
 )
 
 fun todayDateKey(): String = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)

@@ -128,7 +128,7 @@ fun LoginScreen(
                         text = if (otpChallenge != null)
                             "Enter the 6-digit OTP sent to ${otpChallenge.maskedEmail} and set your new private password."
                         else
-                            "Sign in with your Admin Email or School User ID (e.g. AS001).",
+                            "Sign in with your User ID or Email (e.g. AS001 or Super Admin ID).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

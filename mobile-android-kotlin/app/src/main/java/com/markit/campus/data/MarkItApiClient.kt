@@ -692,6 +692,127 @@ class MarkItApiClient(
         }
     }
 
+    suspend fun fetchSuperAdminOverview(): Result<SuperAdminOverview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/superadmin/overview").get().build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not load schools"))
+                gson.fromJson(text, SuperAdminOverview::class.java)
+            }
+        }
+    }
+
+    suspend fun createSchool(
+        name: String,
+        adminIdOrEmail: String,
+        principalName: String,
+        adminPhone: String?,
+        adminPassword: String?,
+        planType: String,
+        customDays: Int? = null
+    ): Result<SuperAdminOverview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanLogin = adminIdOrEmail.trim()
+            val payload = mutableMapOf<String, Any?>(
+                "name" to name.trim(),
+                "principalName" to principalName.trim(),
+                "adminId" to cleanLogin,
+                "planType" to planType
+            )
+            if (cleanLogin.contains("@")) {
+                payload["adminEmail"] = cleanLogin.lowercase()
+            }
+            if (!adminPhone.isNullOrBlank()) payload["adminPhone"] = adminPhone.trim()
+            if (!adminPassword.isNullOrBlank()) payload["adminPassword"] = adminPassword.trim()
+            if (planType == "custom" && customDays != null && customDays > 0) {
+                payload["customDays"] = customDays
+            }
+            val req = authedBuilder("/api/superadmin/schools")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not create school"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                val overviewElem = obj.get("overview")
+                if (overviewElem != null && overviewElem.isJsonObject) {
+                    gson.fromJson(overviewElem, SuperAdminOverview::class.java)
+                } else {
+                    fetchSuperAdminOverview().getOrThrow()
+                }
+            }
+        }
+    }
+
+    suspend fun toggleSchoolLock(
+        schoolId: String,
+        locked: Boolean,
+        lockReason: String? = null
+    ): Result<SuperAdminOverview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>("isLocked" to locked)
+            if (!lockReason.isNullOrBlank()) payload["lockReason"] = lockReason.trim()
+            val encId = URLEncoder.encode(schoolId, "UTF-8")
+            val req = authedBuilder("/api/superadmin/schools/$encId")
+                .patch(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not update school lock"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                val overviewElem = obj.get("overview")
+                if (overviewElem != null && overviewElem.isJsonObject) {
+                    gson.fromJson(overviewElem, SuperAdminOverview::class.java)
+                } else {
+                    fetchSuperAdminOverview().getOrThrow()
+                }
+            }
+        }
+    }
+
+    suspend fun extendSchoolDays(
+        schoolId: String,
+        extendDays: Int
+    ): Result<SuperAdminOverview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mapOf("extendDays" to extendDays)
+            val encId = URLEncoder.encode(schoolId, "UTF-8")
+            val req = authedBuilder("/api/superadmin/schools/$encId")
+                .patch(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not extend school plan"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                val overviewElem = obj.get("overview")
+                if (overviewElem != null && overviewElem.isJsonObject) {
+                    gson.fromJson(overviewElem, SuperAdminOverview::class.java)
+                } else {
+                    fetchSuperAdminOverview().getOrThrow()
+                }
+            }
+        }
+    }
+
+    suspend fun deleteSchool(schoolId: String): Result<SuperAdminOverview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encId = URLEncoder.encode(schoolId, "UTF-8")
+            val req = authedBuilder("/api/superadmin/schools/$encId").delete().build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not delete school"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                val overviewElem = obj.get("overview")
+                if (overviewElem != null && overviewElem.isJsonObject) {
+                    gson.fromJson(overviewElem, SuperAdminOverview::class.java)
+                } else {
+                    fetchSuperAdminOverview().getOrThrow()
+                }
+            }
+        }
+    }
+
     fun connectWebSocket(token: String, dateKey: String, onEvent: (WsEvent) -> Unit) {
         webSocket?.cancel()
         val wsUrl = baseUrl

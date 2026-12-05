@@ -35,17 +35,11 @@ import {
   SuperAdminTab,
   TeacherTab,
 } from './portal/renderViews';
-import { downloadVoucherAsPng } from './portal/voucherCanvas';
+import { downloadVoucherAsPdf, downloadVoucherAsPng } from './portal/voucherCanvas';
 import {
   autoSyncActiveWorkspaceToFirestore,
   syncWorkspaceSnapshotToFirestore,
 } from './services/firestoreSync';
-import {
-  connectGmailSender,
-  disconnectGmailSender,
-  getGmailSenderState,
-  initGmailAuthState,
-} from './firebase';
 
 const EMPTY_PROFILE: UserProfile = {
   id: '',
@@ -239,7 +233,6 @@ const state: PortalState = {
   lockingSchool: null,
   issuedCred: null,
   adminOtpChallenge: null,
-  superAdminEmails: [],
   announcements: [],
   announcementDraftImageUrl: '',
   announcementDraftAudience: 'all',
@@ -247,37 +240,8 @@ const state: PortalState = {
   adminNewUserRole: 'student',
   adminNewUserNumber: '',
   bulkProvisionRole: 'student',
-  gmailConnected: false,
-  gmailEmail: null,
-  gmailLastError: null,
-  pendingGmailConfirm: null,
   schoolToDelete: null,
 };
-
-let pendingGmailConfirmAction: (() => Promise<void>) | null = null;
-
-function buildGmailHeaders(): Record<string, string> {
-  const g = getGmailSenderState();
-  if (!g.connected || !g.accessToken) return {};
-  return {
-    'X-Gmail-Authorization': `Bearer ${g.accessToken}`,
-    ...(g.email ? { 'X-Gmail-Sender': g.email } : {}),
-  };
-}
-
-function requestGmailSendConfirmation(
-  info: { title: string; summary: string; recipientEmail: string; actionLabel: string },
-  onConfirmed: () => Promise<void>
-) {
-  const g = getGmailSenderState();
-  if (!g.connected || !g.accessToken) {
-    void onConfirmed();
-    return;
-  }
-  pendingGmailConfirmAction = onConfirmed;
-  state.pendingGmailConfirm = info;
-  render();
-}
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
 let ws: WebSocket | null = null;
@@ -516,16 +480,10 @@ async function reloadSuperAdminOverview() {
   if (state.currentUser.role !== 'superadmin' || !state.isOnline) return;
   state.busyAction = 'refresh-superadmin';
   render();
-  const [res, emailRes] = await Promise.all([
-    api('/api/superadmin/overview'),
-    api('/api/superadmin/emails'),
-  ]);
+  const res = await api('/api/superadmin/overview');
   state.busyAction = null;
   if (res.ok && res.data) {
     state.superAdminOverview = res.data;
-  }
-  if (emailRes.ok && Array.isArray(emailRes.data?.emails)) {
-    state.superAdminEmails = emailRes.data.emails;
   }
   render();
 }
@@ -1041,7 +999,6 @@ async function handleSignOut() {
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.announcements = [];
-  state.superAdminEmails = [];
   state.adminOtpChallenge = null;
   state.announcementDraftImageUrl = '';
   state.mobileDrawerOpen = false;
@@ -1168,6 +1125,7 @@ function bindEvents() {
         message: res.data.notice || res.data.error || 'Portal is locked by Super Admin.',
         isAdmin: res.data.blockedRole === 'admin',
         isExpired: Boolean(res.data.schoolExpired),
+        rechargePhone: res.data.rechargePhone || '+92 300 0000000',
       };
       state.feeLockNotice = null;
       state.loginError = null;
@@ -3070,6 +3028,36 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-download-invoice-pdf]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.downloadInvoicePdf;
+      if (!id) return;
+      const ch =
+        state.feeChallans.find((c) => c.id === id) ||
+        state.feeLockNotice?.challans.find((c) => c.id === id);
+      if (!ch) return;
+      const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
+      const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
+      await downloadVoucherAsPdf(ch, schoolName, logo, state.bankAccounts);
+      showToast('Fee Voucher (.pdf) downloaded to device');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-invoice-png]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.downloadInvoicePng;
+      if (!id) return;
+      const ch =
+        state.feeChallans.find((c) => c.id === id) ||
+        state.feeLockNotice?.challans.find((c) => c.id === id);
+      if (!ch) return;
+      const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
+      const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
+      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts);
+      showToast('Fee Voucher (.png) downloaded to device');
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-download-invoice]').forEach((el) => {
     el.onclick = async () => {
       const id = el.dataset.downloadInvoice;
@@ -3081,7 +3069,7 @@ function bindEvents() {
       const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
       const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
       await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts);
-      showToast('Fee Voucher (.png) downloaded');
+      showToast('Fee Voucher (.png) downloaded to device');
     };
   });
 
@@ -3442,207 +3430,16 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-action="connect-gmail-sender"]').forEach((el) => {
-    el.onclick = async () => {
-      state.busyAction = 'connect-gmail';
-      state.gmailLastError = null;
-      render();
-      try {
-        const g = await connectGmailSender();
-        state.gmailConnected = g.connected;
-        state.gmailEmail = g.email;
-        state.busyAction = null;
-        if (g.connected && g.email) {
-          state.gmailLastError = null;
-          showToast(`Live Gmail connected: ${g.email}`);
-        } else {
-          state.gmailLastError = 'Google did not return a Gmail send token. Please allow Send Email permission.';
-          showToast(state.gmailLastError);
-          render();
-        }
-      } catch (err) {
-        state.busyAction = null;
-        const msg = err instanceof Error ? err.message : 'Google Sign-In cancelled or blocked';
-        state.gmailLastError = msg;
-        showToast(msg);
-        render();
-      }
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-action="disconnect-gmail-sender"]').forEach((el) => {
-    el.onclick = async () => {
-      await disconnectGmailSender();
-      state.gmailConnected = false;
-      state.gmailEmail = null;
-      state.gmailLastError = null;
-      showToast('Gmail sender disconnected');
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-action="cancel-gmail-confirm"]').forEach((el) => {
-    el.onclick = () => {
-      pendingGmailConfirmAction = null;
-      state.pendingGmailConfirm = null;
-      render();
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-action="copy-outbox-email"]').forEach((el) => {
-    el.onclick = () => {
-      const emailId = el.dataset.emailId;
-      const log = state.superAdminEmails.find((e) => e.id === emailId);
-      if (!log) return;
-      const text = [
-        `School: ${log.schoolName} (${log.schoolCode})`,
-        `Recipient: ${log.toEmail}`,
-        log.credentials.temporaryPassword ? `Temp Password: ${log.credentials.temporaryPassword}` : '',
-        log.credentials.otpCode ? `OTP Code: ${log.credentials.otpCode}` : '',
-        `Login URL: ${window.location.origin}${log.loginUrl || ''}`,
-      ].filter(Boolean).join('\n');
-      void navigator.clipboard.writeText(text);
-      showToast(`Credentials for ${log.toEmail} copied to clipboard!`);
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-action="delete-outbox-email"]').forEach((el) => {
-    el.onclick = async () => {
-      const emailId = el.dataset.emailId;
-      if (!emailId) return;
-      if (!window.confirm('Delete this email log record?')) return;
-      const res = await api(`/api/superadmin/emails/${encodeURIComponent(emailId)}`, {
-        method: 'DELETE',
-      });
-      if (res.ok && Array.isArray(res.data?.emails)) {
-        state.superAdminEmails = res.data.emails;
-        showToast('Email log deleted successfully');
-        render();
-      } else {
-        showToast(res.data?.error || 'Failed to delete email log');
-      }
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-action="confirm-gmail-send"]').forEach((el) => {
-    el.onclick = async () => {
-      const action = pendingGmailConfirmAction;
-      pendingGmailConfirmAction = null;
-      state.pendingGmailConfirm = null;
-      render();
-      if (action) {
-        await action();
-      }
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-resend-school-otp]').forEach((el) => {
-    el.onclick = () => {
-      const schoolId = el.dataset.resendSchoolOtp;
-      const school = state.superAdminOverview?.schools.find((s) => s.id === schoolId);
-      if (!school || !school.adminEmail) return;
-      const adminEmail = school.adminEmail;
-      requestGmailSendConfirmation(
-        {
-          title: `Send Admin OTP Email · ${school.name}`,
-          summary: `Send a 6-digit verification OTP & login instructions for ${school.name} to the School Admin.`,
-          recipientEmail: adminEmail,
-          actionLabel: 'Confirm & Send OTP via Gmail',
-        },
-        async () => {
-          state.busyAction = `otp-${school.id}`;
-          render();
-          const res = await api('/api/auth/resend-admin-otp', {
-            method: 'POST',
-            headers: buildGmailHeaders(),
-            body: JSON.stringify({ email: adminEmail, schoolId: school.id }),
-          });
-          state.busyAction = null;
-          if (res.ok) {
-            state.gmailLastError = res.data?.deliveredLive ? null : state.gmailLastError;
-            await reloadSuperAdminOverview();
-            showToast(
-              res.data?.deliveredLive
-                ? `OTP email delivered via Gmail to ${res.data.maskedEmail}`
-                : `OTP logged for ${res.data.maskedEmail} (check Outbox)`
-            );
-          } else {
-            state.gmailLastError = res.data?.error || 'Could not send OTP email';
-            render();
-            showToast(state.gmailLastError || 'Could not send OTP email');
-          }
-        }
-      );
-    };
-  });
-
-  document.getElementById('superadmin-manual-email-form')?.addEventListener('submit', (e) => {
+  document.getElementById('superadmin-create-school-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const form = e.target as HTMLFormElement;
-    const fd = new FormData(form);
-    const toEmail = String(fd.get('toEmail') || '').trim();
-    const recipientName = String(fd.get('recipientName') || '').trim();
-    const customMessage = String(fd.get('customMessage') || '').trim();
-    if (!toEmail) return;
-
-    const gState = getGmailSenderState();
-    if (!gState.connected || !gState.accessToken) {
-      state.gmailLastError = 'Click "Sign in with Google" above first to authorize hassanshah022005@gmail.com for live Gmail sending.';
-      render();
-      showToast(state.gmailLastError);
-      return;
-    }
-
-    requestGmailSendConfirmation(
-      {
-        title: 'Send Direct Email via Gmail',
-        summary: customMessage || `Send MarkIt School Admin access confirmation email to ${recipientName || toEmail}.`,
-        recipientEmail: toEmail,
-        actionLabel: 'Confirm & Send via Gmail',
-      },
-      async () => {
-        state.busyAction = 'manual-email';
-        render();
-        const res = await api('/api/superadmin/emails/dispatch', {
-          method: 'POST',
-          headers: buildGmailHeaders(),
-          body: JSON.stringify({
-            toEmail,
-            recipientName: recipientName || undefined,
-            customMessage: customMessage || undefined,
-          }),
-        });
-        state.busyAction = null;
-        const log = res.data?.emailLog || res.data?.email;
-        if (res.ok && log) {
-          form.reset();
-          if (log.deliveredLive) {
-            state.gmailLastError = null;
-          } else {
-            state.gmailLastError = log.deliveryNote || 'Email fell back to Outbox.';
-          }
-          await reloadSuperAdminOverview();
-          showToast(
-            log.deliveredLive
-              ? `Live email delivered via Gmail to ${toEmail}!`
-              : state.gmailLastError || 'Email logged in Outbox'
-          );
-        } else {
-          state.gmailLastError = res.data?.error || 'Failed to dispatch email';
-          render();
-          showToast(state.gmailLastError || 'Failed to dispatch email');
-        }
-      }
-    );
-  });
-
-  document.getElementById('superadmin-create-school-form')?.addEventListener('submit', (e) => {
-    e.preventDefault();
+    if (state.busyAction === 'create-school') return;
     const form = e.target as HTMLFormElement;
     const fd = new FormData(form);
     const name = String(fd.get('name') || '').trim();
     const code = String(fd.get('code') || '').trim();
     const principalName = String(fd.get('principalName') || '').trim();
-    const adminEmail = String(fd.get('adminEmail') || '').trim();
+    const adminIdOrEmail = String(fd.get('adminIdOrEmail') || fd.get('adminEmail') || '').trim();
+    const adminPhone = String(fd.get('adminPhone') || '').trim();
     const adminPassword = String(fd.get('adminPassword') || '').trim();
     const seedMode = (String(fd.get('seedMode') || 'empty')) as 'empty' | 'demo';
     const planType = (String(fd.get('planType') || 'yearly')) as SchoolPlanType;
@@ -3652,56 +3449,35 @@ function bindEvents() {
     const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : 0;
     const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : 0;
 
-    requestGmailSendConfirmation(
-      {
-        title: `Provision School & Email Admin · ${name}`,
-        summary: `Create "${name}" (${maxStudents === 0 ? 'Unlimited' : maxStudents} students capacity) and email OTP + temporary password from Gmail.`,
-        recipientEmail: adminEmail,
-        actionLabel: 'Confirm & Send via Gmail',
-      },
-      async () => {
-        state.busyAction = 'create-school';
-        render();
-        const res = await api('/api/superadmin/schools', {
-          method: 'POST',
-          headers: buildGmailHeaders(),
-          body: JSON.stringify({
-            name,
-            code: code || undefined,
-            principalName: principalName || undefined,
-            adminEmail,
-            adminPassword: adminPassword || undefined,
-            seedMode,
-            planType,
-            customDays,
-            maxStudents,
-            maxTeachers,
-          }),
-        });
-        state.busyAction = null;
-        if (res.ok && res.data) {
-          const gSender = getGmailSenderState();
-          if (res.data.emailLog?.deliveredLive) {
-            state.gmailLastError = null;
-          } else if (gSender.connected) {
-            state.gmailLastError = res.data.emailLog?.deliveryNote || null;
-          }
-          state.superAdminOverview = res.data.overview;
-          state.superAdminTab = 'schools';
-          await reloadSuperAdminOverview();
-          showToast(
-            res.data.emailLog?.deliveredLive
-              ? `School "${res.data.school.name}" created & email delivered via Gmail to ${adminEmail}!`
-              : res.data.emailLog?.deliveryNote && gSender.connected
-                ? `School created, but Gmail reported: ${res.data.emailLog.deliveryNote}`
-                : `School "${res.data.school.name}" created! OTP & Temp Password logged in Outbox.`
-          );
-        } else {
-          showToast(res.data?.error || 'Failed to create school');
-          render();
-        }
-      }
-    );
+    state.busyAction = 'create-school';
+    render();
+    const res = await api('/api/superadmin/schools', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        code: code || undefined,
+        principalName: principalName || undefined,
+        adminId: adminIdOrEmail,
+        adminEmail: adminIdOrEmail.includes('@') ? adminIdOrEmail : undefined,
+        adminPhone: adminPhone || undefined,
+        adminPassword: adminPassword || undefined,
+        seedMode,
+        planType,
+        customDays,
+        maxStudents,
+        maxTeachers,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.superAdminOverview = res.data.overview;
+      state.superAdminTab = 'schools';
+      await reloadSuperAdminOverview();
+      showToast(`School "${res.data.school.name}" created successfully! Admin ID: ${res.data.school.adminId}`);
+    } else {
+      showToast(res.data?.error || 'Failed to create school');
+      render();
+    }
   });
 
   document.getElementById('superadmin-edit-school-form')?.addEventListener('submit', async (e) => {
@@ -3715,6 +3491,7 @@ function bindEvents() {
     const code = String(fd.get('code') || '').trim();
     const principalName = String(fd.get('principalName') || '').trim();
     const adminEmail = String(fd.get('adminEmail') || '').trim();
+    const adminPhone = String(fd.get('adminPhone') || '').trim();
     const adminPassword = String(fd.get('adminPassword') || '').trim();
     const planType = String(fd.get('planType') || '') as SchoolPlanType | '';
     const lockReason = String(fd.get('lockReason') || '').trim();
@@ -3731,6 +3508,7 @@ function bindEvents() {
         name,
         code,
         principalName,
+        adminPhone: adminPhone || undefined,
         ...(adminEmail ? { adminEmail } : {}),
         ...(adminPassword ? { adminPassword } : {}),
         ...(planType ? { planType } : {}),
@@ -3793,13 +3571,6 @@ async function bootstrap() {
 
   void registerNotificationServiceWorker();
   setupFirstOpenNotificationPermissionPrompt();
-  initGmailAuthState((gState) => {
-    state.gmailConnected = gState.connected;
-    state.gmailEmail = gState.email;
-    if (state.isAuthenticated && state.currentUser.role === 'superadmin') {
-      render();
-    }
-  });
   render();
 
   const statusRes = await api('/api/auth/status');

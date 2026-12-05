@@ -12,7 +12,6 @@ import {
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
   deriveSchoolPrefix,
-  DispatchEmailLog,
   FEATURE_ONBOARDING_VERSION,
   FeeChallan,
   FeeChallanStatus,
@@ -155,6 +154,7 @@ export interface PortalState {
     message: string;
     isAdmin: boolean;
     isExpired: boolean;
+    rechargePhone?: string;
   } | null;
   passwordModalUser: {
     id: string;
@@ -199,7 +199,6 @@ export interface PortalState {
     maskedEmail: string;
     deliveredLive?: boolean;
   } | null;
-  superAdminEmails: DispatchEmailLog[];
   announcements: SchoolAnnouncement[];
   announcementDraftImageUrl: string;
   announcementDraftAudience: AnnouncementAudience;
@@ -207,15 +206,6 @@ export interface PortalState {
   adminNewUserRole: 'student' | 'teacher';
   adminNewUserNumber: string;
   bulkProvisionRole: 'student' | 'teacher';
-  gmailConnected: boolean;
-  gmailEmail: string | null;
-  gmailLastError: string | null;
-  pendingGmailConfirm: {
-    title: string;
-    summary: string;
-    recipientEmail: string;
-    actionLabel: string;
-  } | null;
   schoolToDelete: SchoolTenant | null;
 }
 
@@ -662,14 +652,18 @@ function renderFamilyInvoiceModal(state: PortalState): string {
             ${icon('receipt', 'w-4 h-4 text-amber-400')}
             <span>Official Family Fee Invoice · ${esc(challan.challanNo)}</span>
           </div>
-          <div class="flex items-center gap-2">
-            <button type="button" data-action="print-invoice" class="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
-              ${icon('printer', 'w-3.5 h-3.5')}
-              <span>Print Invoice</span>
-            </button>
-            <button type="button" data-download-invoice="${esc(challan.id)}" class="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+          <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <button type="button" data-download-invoice-pdf="${esc(challan.id)}" class="h-8 px-2.5 sm:px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download PDF Voucher">
               ${icon('download', 'w-3.5 h-3.5')}
-              <span>Download</span>
+              <span>Download PDF</span>
+            </button>
+            <button type="button" data-download-invoice-png="${esc(challan.id)}" class="h-8 px-2.5 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download PNG Voucher">
+              ${icon('download', 'w-3.5 h-3.5')}
+              <span>Download PNG</span>
+            </button>
+            <button type="button" data-action="print-invoice" class="h-8 px-2.5 sm:px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+              ${icon('printer', 'w-3.5 h-3.5')}
+              <span>Print</span>
             </button>
             <button type="button" data-action="close-invoice-modal" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer">
               ${icon('close', 'w-4 h-4')}
@@ -1736,7 +1730,19 @@ export function renderLoginScreen(state: PortalState): string {
                     <p class="text-xs leading-relaxed font-medium">${esc(state.schoolLockNotice.message)}</p>
                     ${
                       state.schoolLockNotice.isAdmin
-                        ? `<div class="pt-2 border-t border-amber-300/60 dark:border-amber-700/60 flex flex-wrap items-center justify-between gap-2">
+                        ? `<div class="p-3 rounded-xl bg-amber-100/90 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700 text-xs space-y-2">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div>
+                                <p class="font-bold text-amber-950 dark:text-amber-200">Recharge / Renew School Access</p>
+                                <p class="text-[11px] text-amber-900 dark:text-amber-300">Contact Super Admin directly to recharge or renew your school ID:</p>
+                                <p class="font-mono font-bold text-xs text-[#0a2463] dark:text-amber-300 mt-0.5">📞 ${esc(state.schoolLockNotice.rechargePhone || '+92 300 0000000')}</p>
+                              </div>
+                              <a href="https://api.whatsapp.com/send?text=${encodeURIComponent(`Hello Super Admin, I want to recharge/renew school portal subscription for: ${state.schoolLockNotice.schoolName}`)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer">
+                                <span>WhatsApp Recharge</span>
+                              </a>
+                            </div>
+                          </div>
+                          <div class="pt-2 border-t border-amber-300/60 dark:border-amber-700/60 flex flex-wrap items-center justify-between gap-2">
                             <span class="text-[11px] font-medium">Download your complete school records anytime:</span>
                             <button type="button" data-action="export-locked-backup" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                               ${icon('download', 'w-3.5 h-3.5 text-amber-300')}
@@ -2276,7 +2282,6 @@ export function renderAppShell(state: PortalState): string {
       ${renderStudentFeeApproachingModal(state)}
       ${renderAnnouncementPopupModal(state)}
       ${renderStudentFirstLoginModal(state)}
-      ${renderGmailConfirmModal(state)}
       ${renderDeleteSchoolModal(state)}
 
       <div class="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#070d1b]">
@@ -3736,8 +3741,14 @@ function renderAdminContent(state: PortalState): string {
                                     <button type="button" data-fee-lock-student="${esc(ch.studentId)}" data-next-locked="${isLocked ? 'false' : 'true'}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-red-50 dark:hover:bg-red-950/40 font-semibold text-red-700 dark:text-red-300 cursor-pointer">
                                       ${isLocked ? 'Unlock Student Portal' : 'Lock Student Portal (Fee)'}
                                     </button>
+                                    <button type="button" data-download-invoice-pdf="${esc(ch.id)}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-red-700 dark:text-red-400 cursor-pointer">
+                                      Download Voucher (PDF)
+                                    </button>
+                                    <button type="button" data-download-invoice-png="${esc(ch.id)}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer">
+                                      Download Voucher (PNG)
+                                    </button>
                                     <button type="button" data-open-invoice="${esc(ch.id)}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-[#0a2463] dark:text-amber-300 cursor-pointer">
-                                      View / Download Voucher (PNG)
+                                      View / Print Voucher
                                     </button>
                                   </div>`
                                 : ''
@@ -4900,14 +4911,22 @@ function renderStudentContent(state: PortalState): string {
                         </div>
                         <p class="text-slate-500 font-mono">${esc(ch.challanNo)} · Issue: ${esc(ch.issueDate)} · Due: <strong class="text-red-600 dark:text-red-400">${esc(ch.dueDate)}</strong></p>
                       </div>
-                      <div class="flex items-center gap-3 shrink-0">
-                        <div class="text-right">
+                      <div class="flex flex-wrap items-center gap-2 shrink-0">
+                        <div class="text-right mr-1">
                           ${ch.scholarshipPercent > 0 ? `<p class="text-xs line-through text-slate-400 font-mono">Rs. ${ch.baseAmount.toLocaleString()}</p>` : ''}
                           <p class="font-display text-xl font-extrabold text-[#0a2463] dark:text-amber-300 tabular-nums">Rs. ${ch.netAmount.toLocaleString()}</p>
                         </div>
-                        <button type="button" data-open-invoice="${esc(ch.id)}" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                        <button type="button" data-download-invoice-pdf="${esc(ch.id)}" class="h-9 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download PDF Challan">
+                          ${icon('download', 'w-3.5 h-3.5')}
+                          <span>PDF</span>
+                        </button>
+                        <button type="button" data-download-invoice-png="${esc(ch.id)}" class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download PNG Challan">
+                          ${icon('download', 'w-3.5 h-3.5')}
+                          <span>PNG</span>
+                        </button>
+                        <button type="button" data-open-invoice="${esc(ch.id)}" class="h-9 px-3.5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                           ${icon('receipt', 'w-4 h-4 text-amber-400')}
-                          <span>Family Invoice</span>
+                          <span>Invoice</span>
                         </button>
                       </div>
                     </div>
@@ -5305,75 +5324,6 @@ function formatSchoolExpiryLabel(school: SchoolTenant): {
   };
 }
 
-function renderGmailSenderCard(state: PortalState): string {
-  const errBanner = state.gmailLastError
-    ? `<div class="mt-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[11px] text-red-800 dark:text-red-200">
-        <strong>Gmail Status / Error:</strong> ${esc(state.gmailLastError)}
-      </div>`
-    : '';
-
-  if (state.gmailConnected && state.gmailEmail) {
-    return `
-      <div class="card-surface p-4 border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/25">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div class="flex items-start gap-3 min-w-0">
-            <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5">
-              ${icon('check-circle', 'w-4 h-4')}
-            </div>
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="text-xs font-bold text-emerald-900 dark:text-emerald-200">Live Gmail Dispatch Connected</span>
-                <span class="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 font-mono text-[11px] font-bold truncate">${esc(state.gmailEmail)}</span>
-              </div>
-              <p class="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 mt-0.5">
-                Real OTPs, temp passwords, and access emails will be sent straight from your Gmail inbox after your confirmation.
-              </p>
-              <p class="text-[10px] text-emerald-900/80 dark:text-emerald-200/80 mt-1">
-                Want to switch sender to <strong>hassanshah022005@gmail.com</strong>? Add it under <a href="https://console.cloud.google.com/apis/credentials/consent?project=gen-lang-client-0260195252" target="_blank" rel="noopener noreferrer" class="underline font-bold">Google Cloud Console → Test Users</a>, then click <strong>Switch Account</strong>.
-              </p>
-            </div>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <button type="button" data-action="connect-gmail-sender" class="h-9 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-              Switch Account
-            </button>
-            <button type="button" data-action="disconnect-gmail-sender" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
-              Disconnect
-            </button>
-          </div>
-        </div>
-        ${errBanner}
-      </div>
-    `;
-  }
-
-  return `
-    <div class="card-surface p-4 border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/20">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div class="space-y-1 min-w-0">
-          <p class="text-xs font-bold text-slate-900 dark:text-white">Connect Live Gmail Sender</p>
-          <p class="text-[11px] text-slate-600 dark:text-slate-300">
-            Sign in with Google to deliver School Admin OTPs &amp; login credentials directly to real Gmail inboxes.
-          </p>
-          <p class="text-[10px] text-slate-500 dark:text-slate-400">
-            <strong>To use a 2nd email (e.g. hassanshah022005@gmail.com):</strong> Add it under <a href="https://console.cloud.google.com/apis/credentials/consent?project=gen-lang-client-0260195252" target="_blank" rel="noopener noreferrer" class="underline font-semibold text-[#0a2463] dark:text-amber-400">Google Cloud Console → Test Users</a>, then click <strong>Switch Account</strong>.
-          </p>
-        </div>
-        <button type="button" data-action="connect-gmail-sender" ${state.busyAction === 'connect-gmail' ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 shadow-xs text-xs font-semibold inline-flex items-center justify-center gap-2.5 shrink-0 cursor-pointer">
-          <svg class="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
-            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
-            <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
-            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
-          </svg>
-          <span>${state.busyAction === 'connect-gmail' ? 'Connecting Google...' : 'Sign in with Google'}</span>
-        </button>
-      </div>
-      ${errBanner}
-    </div>
-  `;
-}
-
 function renderSuperAdminContent(state: PortalState): string {
   const overview = state.superAdminOverview;
   const schools = overview?.schools || [];
@@ -5391,16 +5341,14 @@ function renderSuperAdminContent(state: PortalState): string {
       <div class="max-w-2xl space-y-5">
         <div class="flex items-center justify-between gap-3">
           <div>
-            <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Grant School Admin Access via Email</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">School Name &amp; Admin Email are required. Admin receives an automated email with 6-digit OTP verification &amp; sets their own password on first login.</p>
+            <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Add New School Campus</h2>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">School Name, Admin Login ID, and WhatsApp Contact Number. Admin can log in directly using ID and Password.</p>
           </div>
           <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
             ${icon('arrow-left', 'w-4 h-4')}
             <span>All Schools</span>
           </button>
         </div>
-
-        ${renderGmailSenderCard(state)}
 
         <form id="superadmin-create-school-form" class="card-surface p-6 space-y-4">
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -5409,33 +5357,30 @@ function renderSuperAdminContent(state: PortalState): string {
               <input name="name" required minlength="2" placeholder="e.g. Al-Noor Model School" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Email Address (Required for OTP &amp; Login) *</label>
-              <input name="adminEmail" type="email" required placeholder="principal@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin ID or Email (for login) *</label>
+              <input name="adminIdOrEmail" required minlength="2" placeholder="e.g. alnoor_admin or admin@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin / Principal WhatsApp Phone (for alerts &amp; recharge) *</label>
+              <input name="adminPhone" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal / Admin Name (optional)</label>
               <input name="principalName" placeholder="e.g. Mrs. Nadia Farooq" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Code (optional)</label>
-              <input name="code" placeholder="Auto-generated if blank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-            </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Temporary Password (optional — auto-emailed)</label>
-              <input name="adminPassword" type="text" minlength="4" placeholder="Auto-generated if blank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Code (optional)</label>
+              <input name="code" placeholder="Auto-generated if blank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Starter Campus Mode</label>
-              <select name="seedMode" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
-                <option value="empty">Fresh Empty School (0 Teachers, 0 Students)</option>
-                <option value="demo">Sample Starter School (Demo Faculty &amp; Classes)</option>
-              </select>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Password (optional — auto-generated if blank)</label>
+              <input name="adminPassword" type="text" minlength="4" placeholder="Auto-generated if blank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
 
@@ -5455,8 +5400,12 @@ function renderSuperAdminContent(state: PortalState): string {
                     <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Number of Days</label>
                     <input name="customDays" type="number" min="1" max="3650" value="${state.createSchoolCustomDays}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
                   </div>`
-                : `<div class="flex items-end pb-1">
-                    <p class="text-[11px] text-slate-500 dark:text-slate-400">Admin receives an email with OTP + Temp Password and must customize their password on first login.</p>
+                : `<div>
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Starter Campus Mode</label>
+                    <select name="seedMode" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                      <option value="empty">Fresh Empty School (0 Teachers, 0 Students)</option>
+                      <option value="demo">Sample Starter School (Demo Faculty &amp; Classes)</option>
+                    </select>
                   </div>`
             }
           </div>
@@ -5473,7 +5422,7 @@ function renderSuperAdminContent(state: PortalState): string {
           </div>
 
           <button type="submit" ${state.busyAction === 'create-school' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
-            ${busyBtnContent(state, 'create-school', 'Provision School &amp; Dispatch Admin Email')}
+            ${busyBtnContent(state, 'create-school', 'Provision School (Admin ID &amp; Password)')}
           </button>
         </form>
       </div>
@@ -5497,8 +5446,6 @@ function renderSuperAdminContent(state: PortalState): string {
         </button>
       </div>
     </div>
-
-    ${renderGmailSenderCard(state)}
 
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
       <div class="card-surface p-4 flex items-start justify-between gap-2">
@@ -5547,7 +5494,7 @@ function renderSuperAdminContent(state: PortalState): string {
             ${icon('overview', 'w-6 h-6')}
           </div>
           <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Schools Provisioned Yet</h3>
-          <p class="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Add a School with Principal Email to dispatch OTP + access credentials cleanly.</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Add a School with Admin ID &amp; Password to grant instant portal access.</p>
           <div class="flex items-center justify-center gap-2 pt-1">
             <button type="button" data-action="refresh-superadmin" class="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Refresh</button>
             <button type="button" data-nav-tab="create" class="h-9 px-4 rounded-xl bg-[#0a2463] text-white text-xs font-semibold cursor-pointer">+ Add School</button>
@@ -5571,10 +5518,11 @@ function renderSuperAdminContent(state: PortalState): string {
                   <div class="flex flex-wrap items-center gap-2">
                     <h3 class="font-display text-base font-bold text-slate-900 dark:text-white truncate">${esc(school.name)}</h3>
                     <span class="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">${esc(school.code)}</span>
-                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${school.adminEmailVerified ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}">${school.adminEmailVerified ? 'Email Verified' : 'OTP Verification Pending'}</span>
+                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${status.tone === 'active' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'}">${status.tone === 'active' ? 'Active' : 'Expired / Locked'}</span>
                   </div>
                   <p class="text-xs text-slate-600 dark:text-slate-300">
-                    Principal: <strong>${esc(school.principalName)}</strong> · Email: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminEmail || school.adminId)}</span>
+                    Principal: <strong>${esc(school.principalName)}</strong> · Admin ID: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span>${school.adminEmail ? ` · Email: <span class="font-mono text-slate-500">${esc(school.adminEmail)}</span>` : ''}
+                    ${school.adminPhone ? ` · WhatsApp: <strong class="text-emerald-700 dark:text-emerald-400 font-mono">${esc(school.adminPhone)}</strong>` : ''}
                   </p>
                   <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs pt-0.5">
                     <span class="font-semibold ${statusClass}">${esc(status.label)}</span>
@@ -5585,8 +5533,17 @@ function renderSuperAdminContent(state: PortalState): string {
 
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
                   ${
-                    school.adminEmail
-                      ? `<button type="button" data-resend-school-otp="${esc(school.id)}" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-semibold cursor-pointer">Send OTP Email</button>`
+                    school.adminPhone
+                      ? `<a
+                          href="https://api.whatsapp.com/send?phone=${encodeURIComponent(school.adminPhone.replace(/[^0-9+]/g, ''))}&text=${encodeURIComponent(`Hello ${school.name} Admin (${school.adminId}), this is MarkIt Platform Support regarding your school portal.`)}"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          title="WhatsApp Admin / Principal"
+                        >
+                          <svg class="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01-1.87-1.87-4.36-2.9-7.01-2.9zm0 1.67c2.21 0 4.29.86 5.85 2.42 1.56 1.56 2.42 3.64 2.42 5.85 0 4.56-3.71 8.27-8.27 8.27-1.46 0-2.89-.39-4.14-1.13l-.3-.18-3.11.82.83-3.03-.19-.31c-.81-1.28-1.24-2.78-1.24-4.33 0-4.56 3.71-8.27 8.27-8.27zm4.52 6.16c-.19-.1-1.1-.54-1.27-.6-.17-.06-.3-.1-.43.1-.13.19-.5.6-.62.73-.12.13-.24.15-.43.05-.19-.1-.8-.29-1.53-.94-.57-.51-.95-1.14-1.06-1.33-.11-.19-.01-.29.08-.38.08-.08.19-.21.28-.32.1-.11.13-.19.2-.32.07-.13.03-.24-.02-.34-.05-.1-.43-1.04-.59-1.43-.15-.37-.3-.32-.43-.32h-.37c-.13 0-.34.05-.52.24-.18.19-.69.67-.69 1.64s.71 1.91.81 2.04c.1.13 1.39 2.12 3.37 2.97.47.2.84.32 1.13.41.48.15.92.13 1.26.08.39-.06 1.1-.45 1.26-.89.16-.44.16-.82.11-.89-.05-.07-.18-.11-.37-.21z"/></svg>
+                          <span>WhatsApp</span>
+                        </a>`
                       : ''
                   }
                   ${
@@ -5649,96 +5606,10 @@ function renderSuperAdminContent(state: PortalState): string {
             })
             .join('')}
     </div>
-
-    ${renderSuperAdminEmailsSection(state)}
   `;
 }
 
-function buildGmailComposeUrl(d: DispatchEmailLog): string {
-  const lines = [
-    `MarkIt Campus Portal Access for ${d.schoolName} (${d.schoolCode})`,
-    '',
-    `Login Email: ${d.credentials?.loginIdOrEmail || d.toEmail}`,
-    d.credentials?.temporaryPassword ? `Temporary Password: ${d.credentials.temporaryPassword}` : '',
-    d.credentials?.otpCode ? `First-Login OTP Code: ${d.credentials.otpCode}` : '',
-    '',
-    `Sign in at: ${typeof window !== 'undefined' ? window.location.origin : ''}${d.loginUrl || ''}`,
-    '',
-    'Sign in and enter the OTP to verify your account.',
-  ].filter((l) => l !== '');
-  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(d.toEmail)}&su=${encodeURIComponent(d.subject)}&body=${encodeURIComponent(lines.join('\n'))}`;
-}
 
-function renderSuperAdminEmailsSection(state: PortalState): string {
-  return `
-    <div class="card-surface p-5 space-y-4">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
-          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Email Dispatch Outbox &amp; OTP Log (${(state.superAdminEmails || []).length})</h3>
-          <p class="text-xs text-slate-500">Live Gmail / Resend deliveries &amp; fallback OTP / Temp Password records for Admin verification</p>
-        </div>
-      </div>
-
-      <form id="superadmin-manual-email-form" class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
-        <div>
-          <label class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Recipient Email *</label>
-          <input name="toEmail" type="email" required placeholder="hassanshah022005@gmail.com" class="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
-        </div>
-        <div>
-          <label class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Recipient Name (optional)</label>
-          <input name="recipientName" placeholder="e.g. Principal" class="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
-        </div>
-        <div>
-          <label class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Note / Access Message</label>
-          <input name="customMessage" placeholder="Your MarkIt Admin portal is live." class="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
-        </div>
-        <button type="submit" ${state.busyAction === 'manual-email' ? 'disabled' : ''} class="h-9 px-3.5 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
-          ${busyBtnContent(state, 'manual-email', 'Send Email Now')}
-        </button>
-      </form>
-      ${
-        (state.superAdminEmails || []).length === 0
-          ? `<p class="text-xs text-slate-500 py-3">No admin access emails dispatched yet.</p>`
-          : `<div class="space-y-2 max-h-80 overflow-y-auto pr-1">
-              ${state.superAdminEmails
-                .slice(0, 30)
-                .map(
-                  (d) => `
-                <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-bold text-slate-900 dark:text-white">${esc(d.toEmail)}</span>
-                      <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${d.deliveredLive ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'}">${d.deliveredLive ? `Live Sent (${esc(d.provider || 'Gmail')})` : 'Sandbox Outbox'}</span>
-                      ${d.credentials.otpCode ? `<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 font-mono text-[10px] font-bold">OTP: ${esc(d.credentials.otpCode)}</span>` : ''}
-                      ${d.credentials.temporaryPassword ? `<span class="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-slate-700 font-mono text-[10px] font-bold">Temp Pwd: ${esc(d.credentials.temporaryPassword)}</span>` : ''}
-                    </div>
-                    <span class="font-mono text-[11px] text-slate-400">${esc(d.sentAt)}</span>
-                  </div>
-                  <p class="font-semibold text-slate-700 dark:text-slate-200">${esc(d.subject)}</p>
-                  <p class="text-slate-500">${esc(d.bodySnippet)}</p>
-                  ${d.deliveryNote ? `<p class="text-[11px] font-medium ${d.deliveredLive ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}">${esc(d.deliveryNote)}</p>` : ''}
-                  <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-700/60">
-                    <a href="${esc(buildGmailComposeUrl(d))}" target="_blank" rel="noopener noreferrer" class="h-7 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                      <svg class="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"/></svg>
-                      <span>Send via Gmail Web</span>
-                    </a>
-                    <button type="button" data-action="copy-outbox-email" data-email-id="${esc(d.id)}" class="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer">
-                      ${icon('copy', 'w-3 h-3')}
-                      <span>Copy Credentials &amp; OTP</span>
-                    </button>
-                    <button type="button" data-action="delete-outbox-email" data-email-id="${esc(d.id)}" class="h-7 px-2.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ml-auto" title="Delete Email Log">
-                      ${icon('trash', 'w-3 h-3')}
-                      <span>Delete</span>
-                    </button>
-                  </div>
-                </div>`
-                )
-                .join('')}
-            </div>`
-      }
-    </div>
-  `;
-}
 
 function renderEditSchoolModal(state: PortalState): string {
   const s = state.editingSchool;
@@ -5766,14 +5637,18 @@ function renderEditSchoolModal(state: PortalState): string {
               <input name="code" value="${esc(s.code)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal Name</label>
               <input name="principalName" value="${esc(s.principalName)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Email</label>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Email (optional)</label>
               <input name="adminEmail" type="email" value="${esc(s.adminEmail || '')}" placeholder="principal@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">WhatsApp Phone</label>
+              <input name="adminPhone" value="${esc(s.adminPhone || '')}" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -5890,45 +5765,6 @@ function renderLockSchoolModal(state: PortalState): string {
             </button>
           </div>
         </form>
-      </div>
-    </div>
-  `;
-}
-
-function renderGmailConfirmModal(state: PortalState): string {
-  const c = state.pendingGmailConfirm;
-  if (!c) return '';
-  return `
-    <div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter border-amber-300 dark:border-amber-700">
-        <div class="flex items-start justify-between gap-3">
-          <div class="space-y-1">
-            <span class="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wide">Gmail Send Confirmation</span>
-            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(c.title)}</h3>
-          </div>
-          <button type="button" data-action="cancel-gmail-confirm" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
-        </div>
-
-        <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-slate-500">From Gmail:</span>
-            <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300 truncate">${esc(state.gmailEmail || 'hassanshah022005@gmail.com')}</span>
-          </div>
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-slate-500">To Recipient:</span>
-            <span class="font-mono font-bold text-slate-900 dark:text-white truncate">${esc(c.recipientEmail)}</span>
-          </div>
-          <p class="text-slate-600 dark:text-slate-300 pt-1 border-t border-slate-200 dark:border-slate-700">${esc(c.summary)}</p>
-        </div>
-
-        <div class="flex gap-2.5 pt-1">
-          <button type="button" data-action="cancel-gmail-confirm" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">
-            Cancel
-          </button>
-          <button type="button" data-action="confirm-gmail-send" class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
-            ${esc(c.actionLabel || 'Confirm & Send via Gmail')}
-          </button>
-        </div>
       </div>
     </div>
   `;

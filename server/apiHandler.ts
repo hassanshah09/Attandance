@@ -515,6 +515,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
           schoolExpired: result.expired,
           blockedRole: result.userRole,
           schoolName: result.tenant.name,
+          rechargePhone: '+92 300 0000000',
         },
         403,
         cors
@@ -730,6 +731,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       adminId?: string;
       adminPassword?: string;
       adminEmail?: string;
+      adminPhone?: string;
       logoUrl?: string;
       planType?: SchoolPlanType;
       customDays?: number;
@@ -750,7 +752,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       principalName: typeof body.principalName === 'string' ? body.principalName : undefined,
       adminId: typeof body.adminId === 'string' ? body.adminId : undefined,
       adminPassword: typeof body.adminPassword === 'string' ? body.adminPassword : undefined,
-      adminEmail: String(body.adminEmail || ''),
+      adminEmail: body.adminEmail ? String(body.adminEmail) : undefined,
+      adminPhone: body.adminPhone ? String(body.adminPhone) : undefined,
       logoUrl: typeof body.logoUrl === 'string' ? body.logoUrl : undefined,
       planType,
       customDays: typeof body.customDays === 'number' ? body.customDays : undefined,
@@ -790,6 +793,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         adminId?: string;
         adminPassword?: string;
         adminEmail?: string;
+        adminPhone?: string;
         logoUrl?: string;
         isLocked?: boolean;
         lockReason?: string;
